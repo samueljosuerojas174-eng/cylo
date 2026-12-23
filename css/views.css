@@ -1,0 +1,1677 @@
+/* ==========================================================================
+   Cylo View Styles — Today Ring, 7-Day Strip, Month/Year Calendar,
+   Analytics Chart & Cycle History, Profile Settings, Sheet Details
+   ========================================================================== */
+
+/* ==========================================================================
+   TAB 1: HOY (TODAY)
+   ========================================================================== */
+
+.top-bar {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  padding: calc(10px + var(--safe-top)) 16px 10px;
+  background: rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.brand-lockup {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.brand-lockup img {
+  height: 28px;
+  width: 68px;
+  display: block;
+}
+
+.top-bar-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sync-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
+}
+
+/* Expand invisible touch hit target to >= 44x44px */
+.sync-badge::before {
+  content: "";
+  position: absolute;
+  inset: -6px -3px;
+}
+
+.sync-badge:active {
+  transform: scale(0.96);
+  background: var(--bg-surface-elevated);
+}
+
+.sync-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-sync-ok);
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.45);
+  flex-shrink: 0;
+}
+
+.sync-spinner {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.75px solid rgba(255, 255, 255, 0.22);
+  border-top-color: var(--raw-white);
+  flex-shrink: 0;
+  animation: cyloSpin 680ms linear infinite;
+}
+
+@keyframes cyloSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sync-badge[data-status="demo"] .sync-dot {
+  background: var(--accent-fertile);
+  box-shadow: 0 0 8px rgba(45, 212, 191, 0.35);
+}
+
+.sync-badge[data-status="syncing"] {
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.sync-badge[data-status="offline"] {
+  color: var(--text-tertiary);
+}
+
+.sync-badge[data-status="offline"] .sync-dot {
+  background: #71717A;
+  box-shadow: none;
+}
+
+.sync-badge[data-status="offline-pending"] {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: var(--accent-amber-border);
+  color: var(--raw-amber-300);
+}
+
+.sync-badge[data-status="offline-pending"] .sync-dot {
+  background: var(--accent-amber);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.5);
+}
+
+.sync-badge[data-status="error"] {
+  background: linear-gradient(135deg, rgba(255, 77, 121, 0.16) 0%, rgba(245, 158, 11, 0.16) 100%);
+  border-color: rgba(255, 107, 147, 0.48);
+  color: #FFD1DF;
+}
+
+.sync-badge[data-status="error"] .sync-dot {
+  background: var(--accent-period);
+  box-shadow: 0 0 8px rgba(255, 77, 121, 0.55);
+}
+
+.date-pill-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
+}
+
+/* Expand invisible touch hit target to >= 44x44px */
+.date-pill-btn::before {
+  content: "";
+  position: absolute;
+  inset: -6px -3px;
+}
+
+.date-pill-btn:active {
+  transform: scale(0.96);
+  background: var(--bg-surface-pressed);
+}
+
+.today-container {
+  padding: 8px 16px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* 7-Day Interactive Horizontal Strip */
+.week-strip {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+  padding: 10px 6px 8px;
+  border-radius: var(--radius-lg);
+  background: rgba(20, 20, 23, 0.72);
+  border: 1px solid var(--border-hairline);
+}
+
+.week-day-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 0;
+  min-height: 68px;
+  border-radius: var(--radius-sm);
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
+}
+
+.week-day-btn:active {
+  transform: scale(0.94);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.week-day-letter {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.week-day-btn.is-today .week-day-letter {
+  color: var(--text-primary);
+}
+
+/* Shared Day Circle Grammar (used in 7-day strip & Month calendar) */
+.day-circle {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  border: 1.8px solid transparent;
+  position: relative;
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
+}
+
+.day-circle.is-period {
+  background: var(--accent-period-grad);
+  color: #FFFFFF;
+  box-shadow: 0 3px 12px rgba(255, 45, 107, 0.34);
+}
+
+.day-circle.is-period-altered {
+  box-shadow: 0 0 0 2px var(--accent-amber), 0 3px 12px rgba(245, 158, 11, 0.24);
+}
+
+.day-circle.is-predicted-period {
+  border-style: dashed;
+  border-color: var(--accent-period);
+  background: rgba(255, 77, 121, 0.12);
+  color: #FF8AA8;
+}
+
+.day-circle.is-fertile {
+  color: var(--accent-fertile);
+  font-weight: 700;
+}
+
+.day-circle.is-ovulation {
+  color: var(--accent-fertile);
+  font-weight: 700;
+  border-style: dashed;
+  border-color: var(--accent-fertile);
+  background: rgba(45, 212, 191, 0.12);
+}
+
+.day-circle.is-today::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.65);
+  pointer-events: none;
+}
+
+/* Under-day indicator markers */
+.day-markers {
+  height: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.marker-heart {
+  color: var(--accent-heart);
+  display: inline-flex;
+  line-height: 1;
+}
+
+.marker-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.marker-dot.is-pill {
+  background: var(--accent-amber);
+  box-shadow: 0 0 6px rgba(245, 158, 11, 0.65);
+}
+
+.marker-dot.is-note {
+  background: var(--accent-silver);
+}
+
+/* Emergency Pill Amber Banner */
+.notice-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--accent-amber-soft);
+  border: 1px solid var(--accent-amber-border);
+  color: var(--raw-amber-300);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.notice-banner .icon {
+  margin-top: 1px;
+  color: var(--accent-amber);
+}
+
+/* Hero Cycle Ring */
+.hero-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 0 0;
+}
+
+.hero-ring-wrap {
+  position: relative;
+  width: 260px;
+  height: 260px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hero-ring-aura {
+  position: absolute;
+  inset: 18px;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--ring-glow, rgba(255, 45, 107, 0.24)) 0%, rgba(0, 0, 0, 0) 70%);
+  filter: blur(18px);
+  pointer-events: none;
+}
+
+.hero-ring-wrap[data-tone="fertile"] {
+  --ring-glow: rgba(45, 212, 191, 0.24);
+}
+
+.hero-ring-wrap[data-tone="neutral"] {
+  --ring-glow: rgba(255, 77, 121, 0.16);
+}
+
+.hero-ring-wrap[data-tone="amber"] {
+  --ring-glow: rgba(245, 158, 11, 0.24);
+}
+
+.hero-ring-svg {
+  width: 260px;
+  height: 260px;
+  transform: rotate(-90deg);
+  overflow: visible;
+}
+
+.hero-ring-track {
+  fill: rgba(20, 20, 24, 0.62);
+  stroke: rgba(255, 255, 255, 0.08);
+  stroke-width: 9;
+}
+
+.hero-ring-inner-rim {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.035);
+  stroke-width: 1;
+}
+
+.hero-ring-progress {
+  fill: none;
+  stroke-width: 9;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 600ms var(--ease-out);
+}
+
+.hero-ring-center {
+  position: absolute;
+  inset: 34px;
+  padding: 0 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.hero-eyebrow {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.hero-value {
+  margin: 0;
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.04;
+  letter-spacing: var(--tracking-hero);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.hero-value.is-compact {
+  font-size: 27px;
+  letter-spacing: -0.025em;
+}
+
+.hero-date-line {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* Secondary phase & context cluster placed cleanly below the ring */
+.hero-context {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: 320px;
+  text-align: center;
+}
+
+.phase-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-secondary);
+}
+
+.phase-pill[data-tone="period"] {
+  background: var(--accent-period-soft);
+  color: var(--raw-coral-300);
+}
+
+.phase-pill[data-tone="fertile"] {
+  background: var(--accent-fertile-soft);
+  color: var(--raw-teal-300);
+}
+
+.phase-pill[data-tone="amber"] {
+  background: var(--accent-amber-soft);
+  color: var(--raw-amber-300);
+}
+
+.hero-context-text {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+/* 4 Circular Quick Actions */
+.quick-actions {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.quick-action-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  transition: transform var(--dur-press) var(--ease-out);
+}
+
+.quick-action-btn:active {
+  transform: scale(0.94);
+}
+
+.quick-action-circle {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.42);
+  transition: background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
+}
+
+.quick-action-btn.is-primary .quick-action-circle {
+  background: var(--accent-period-grad);
+  border-color: transparent;
+  color: #FFFFFF;
+  box-shadow: var(--shadow-coral);
+}
+
+.quick-action-btn.is-active-marker .quick-action-circle {
+  border-color: var(--accent-period-border);
+  background: var(--accent-period-soft);
+  color: var(--raw-coral-300);
+}
+
+.quick-action-btn.is-amber-marker .quick-action-circle {
+  border-color: var(--accent-amber-border);
+  background: var(--accent-amber-soft);
+  color: var(--raw-amber-300);
+}
+
+.quick-action-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  text-align: center;
+  line-height: 1.2;
+}
+
+/* Today Activity Summary Card */
+.today-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.today-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.today-card-title {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.today-card-link {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--accent-period);
+  min-height: var(--touch-target);
+  padding: 0 10px;
+  margin: -8px -10px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
+}
+
+.today-card-link:active {
+  transform: scale(0.95);
+  background: rgba(255, 77, 121, 0.10);
+}
+
+.today-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.status-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+}
+
+.status-tag.tone-period {
+  background: var(--accent-period-soft);
+  border-color: var(--accent-period-border);
+  color: #FFD1DF;
+}
+
+.status-tag.tone-amber {
+  background: var(--accent-amber-soft);
+  border-color: var(--accent-amber-border);
+  color: var(--raw-amber-300);
+}
+
+.status-tag.tone-fertile {
+  background: var(--accent-fertile-soft);
+  border-color: var(--accent-fertile-border);
+  color: var(--raw-teal-300);
+}
+
+.today-note-preview {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  line-height: 1.45;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-hairline);
+}
+
+.today-empty {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-tertiary);
+}
+
+.attribution-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+
+.medical-footnote {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 1.45;
+  text-align: center;
+}
+
+/* ==========================================================================
+   TAB 2: CALENDARIO (MONTH SCROLL + 12-MONTH YEAR + BULK EDIT)
+   ========================================================================== */
+
+.cal-sticky-head {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky);
+  padding: calc(10px + var(--safe-top)) 16px 10px;
+  background: rgba(0, 0, 0, 0.84);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cal-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.screen-title {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 700;
+  letter-spacing: var(--tracking-title);
+}
+
+.segmented-control {
+  display: inline-grid;
+  grid-template-columns: repeat(2, 1fr);
+  padding: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-hairline);
+}
+
+.segmented-btn {
+  position: relative;
+  min-width: 68px;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: background-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out),
+              transform var(--dur-press) var(--ease-out);
+}
+
+.segmented-btn::before {
+  content: "";
+  position: absolute;
+  inset: -4px 0;
+}
+
+.segmented-btn:active {
+  transform: scale(0.96);
+}
+
+.segmented-btn[aria-selected="true"] {
+  background: var(--bg-surface-pressed);
+  color: var(--text-primary);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.cal-edit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--accent-period-soft);
+  border: 1px solid var(--accent-period-border);
+}
+
+.cal-edit-banner-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: #FFD1DF;
+  line-height: 1.3;
+}
+
+.cal-edit-done-btn {
+  position: relative;
+  min-height: 38px;
+  padding: 0 15px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-period-grad);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.cal-edit-done-btn::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+}
+
+.cal-weekdays-bar {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.cal-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 16px 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.legend-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.legend-swatch.is-period {
+  background: var(--accent-period);
+}
+
+.legend-swatch.is-predicted {
+  border: 1.5px dashed var(--accent-period);
+}
+
+.legend-swatch.is-fertile {
+  background: var(--accent-fertile);
+}
+
+.legend-swatch.is-ovulation {
+  border: 1.5px dashed var(--accent-fertile);
+}
+
+.legend-swatch.is-pill {
+  background: var(--accent-amber);
+}
+
+/* Continuous Month Scroll */
+.cal-months-stream {
+  padding: 6px 12px 92px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.month-block {
+  scroll-margin-top: 120px;
+}
+
+.month-heading {
+  margin: 0 0 10px;
+  padding: 0 6px;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: var(--tracking-title);
+  color: var(--text-primary);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.month-heading-year {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+
+.month-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  row-gap: 4px;
+}
+
+.cal-day-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  min-height: 54px;
+  padding: 2px 0;
+  border-radius: 12px;
+  position: relative;
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
+}
+
+.cal-day-cell:active {
+  transform: scale(0.92);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.cal-day-cell.is-empty {
+  pointer-events: none;
+}
+
+.cal-cycle-day-tag {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+  line-height: 1;
+  height: 10px;
+  margin-bottom: 1px;
+}
+
+.cal-months-stream.is-edit-mode .day-circle {
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.cal-months-stream.is-edit-mode .day-circle.is-period {
+  border-color: transparent;
+}
+
+/* Floating Calendar Pills above Bottom Dock */
+.cal-floating-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(var(--dock-height) + var(--safe-bottom) + 20px);
+  z-index: var(--z-floating);
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+}
+
+.cal-floating-inner {
+  width: 100%;
+  max-width: calc(var(--app-max-width) - 32px);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cal-floating-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--touch-target);
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  transition: transform var(--dur-press) var(--ease-out),
+              opacity var(--dur-fast) var(--ease-out);
+}
+
+.cal-floating-pill:active {
+  transform: scale(0.95);
+}
+
+.cal-floating-pill.is-today-jump {
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+}
+
+.cal-floating-pill.is-edit-period {
+  margin-left: auto;
+  background: var(--accent-period-grad);
+  color: #FFFFFF;
+  box-shadow: var(--shadow-coral);
+}
+
+/* Year View (12-Month Grid) */
+.year-switcher {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 16px 4px;
+}
+
+.year-tab-btn {
+  min-width: 76px;
+  min-height: var(--touch-target);
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out);
+}
+
+.year-tab-btn[aria-selected="true"] {
+  background: var(--accent-period-soft);
+  border-color: var(--accent-period-border);
+  color: #FFD1DF;
+}
+
+.year-grid {
+  padding: 12px 14px 36px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+@media (max-width: 385px) {
+  .year-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+.mini-month-card {
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 10px 7px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: transform var(--dur-press) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
+}
+
+.mini-month-card:active {
+  transform: scale(0.96);
+  border-color: var(--accent-period-border);
+}
+
+.mini-month-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.mini-month-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1.5px;
+}
+
+.mini-day {
+  aspect-ratio: 1;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 8.5px;
+  font-weight: 600;
+  color: var(--text-tertiary);
+}
+
+.mini-day.is-period {
+  background: var(--accent-period);
+  color: #FFFFFF;
+}
+
+.mini-day.is-period-altered {
+  box-shadow: 0 0 0 1px var(--accent-amber);
+}
+
+.mini-day.is-predicted {
+  border: 1px dashed var(--accent-period);
+  color: #FF8AA8;
+}
+
+.mini-day.is-fertile {
+  color: var(--accent-fertile);
+}
+
+.mini-day.is-ovulation {
+  border: 1px dashed var(--accent-fertile);
+  color: var(--accent-fertile);
+}
+
+.mini-day.is-today {
+  box-shadow: 0 0 0 1.2px #FFFFFF;
+}
+
+/* ==========================================================================
+   TAB 3: ANÁLISIS (INSIGHTS & HISTORY)
+   ========================================================================== */
+
+.page-section-head {
+  padding: calc(14px + var(--safe-top)) 16px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.insights-container,
+.profile-container {
+  padding: 4px 16px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.kpi-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kpi-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.kpi-value {
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--text-primary);
+}
+
+.kpi-value.tone-period {
+  color: var(--raw-coral-300);
+}
+
+.kpi-value.tone-amber {
+  color: var(--raw-amber-400);
+}
+
+.kpi-sub {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+/* Cycle Length SVG Bar Chart */
+.chart-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  padding: 16px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chart-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.chart-legend-mini {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.chart-selected-readout {
+  min-height: 28px;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.chart-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.18) transparent;
+}
+
+.chart-scroll::-webkit-scrollbar {
+  height: 4px;
+}
+
+.chart-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chart-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+}
+
+.chart-bar-btn {
+  cursor: pointer;
+  outline: none;
+}
+
+.chart-bar-btn:focus-visible rect {
+  stroke: #FFFFFF;
+  stroke-width: 2;
+}
+
+/* Cycle History List */
+.section-subhead {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.section-subhead-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-tertiary);
+}
+
+.cycle-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cycle-row-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.cycle-row-card.is-altered {
+  border-color: var(--accent-amber-border);
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.06) 0%, var(--bg-surface) 100%);
+}
+
+.cycle-row-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cycle-row-dates {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cycle-row-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.cycle-row-length {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.cycle-row-card.is-altered .cycle-row-length {
+  color: var(--raw-amber-400);
+}
+
+.cycle-bar-track {
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+  display: flex;
+}
+
+.cycle-bar-bleed {
+  height: 100%;
+  background: var(--accent-period-grad);
+  border-radius: var(--radius-pill);
+}
+
+.cycle-row-card.is-altered .cycle-bar-bleed {
+  background: var(--accent-amber);
+}
+
+.cycle-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cycle-reason-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--raw-amber-300);
+}
+
+.cycle-alter-toggle {
+  position: relative;
+  margin-left: auto;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
+}
+
+.cycle-alter-toggle::before {
+  content: "";
+  position: absolute;
+  inset: -5px -3px;
+}
+
+.cycle-alter-toggle:active {
+  transform: scale(0.95);
+}
+
+.cycle-alter-toggle[aria-pressed="true"] {
+  background: var(--accent-amber-soft);
+  border-color: var(--accent-amber-border);
+  color: var(--raw-amber-300);
+}
+
+/* ==========================================================================
+   TAB 4: PERFIL (SETTINGS & SHARED SPACE)
+   ========================================================================== */
+
+.settings-group-title {
+  margin: 4px 0 -8px 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.settings-row:last-child {
+  border-bottom: none;
+}
+
+.settings-row-info {
+  min-width: 0;
+}
+
+.settings-row-label {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.settings-row-desc {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  margin-top: 2px;
+}
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stepper-btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 18px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
+}
+
+.stepper-btn::before {
+  content: "";
+  position: absolute;
+  inset: -3px;
+}
+
+.stepper-btn:active {
+  transform: scale(0.92);
+}
+
+.stepper-val {
+  min-width: 52px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.profile-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 12px;
+}
+
+.partner-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.partner-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--touch-target);
+  padding: 0 14px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.partner-pill.is-me {
+  border-color: var(--accent-period-border);
+  background: var(--accent-period-soft);
+  color: #FFD1DF;
+}
+
+.space-id-code {
+  display: inline-block;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  background: rgba(255, 255, 255, 0.05);
+  padding: 3px 8px;
+  border-radius: 6px;
+  word-break: break-all;
+}
+
+.action-list-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-hairline);
+  text-align: left;
+  transition: background-color var(--dur-fast) var(--ease-out);
+}
+
+.action-list-btn:last-child {
+  border-bottom: none;
+}
+
+.action-list-btn:active {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.action-list-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.action-list-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--bg-surface-elevated);
+  color: var(--accent-period);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ==========================================================================
+   Bottom Sheet Internal Sections
+   ========================================================================== */
+
+.sheet-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sheet-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pill-toggle-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  transition: border-color var(--dur-fast) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out);
+}
+
+.pill-toggle-card.is-active {
+  background: var(--accent-amber-soft);
+  border-color: var(--accent-amber-border);
+}
+
+.pill-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pill-toggle-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pill-toggle-card.is-active .pill-toggle-title {
+  color: var(--raw-amber-300);
+}
+
+.pill-toggle-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.sheet-attribution {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  text-align: center;
+}
+
+.quick-range-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  align-items: end;
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.quick-range-altered {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: var(--touch-target);
+  font-size: 13px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.quick-range-altered input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  accent-color: var(--accent-period);
+}
+
+/* ==========================================================================
+   Small Screen Tuning (iPhone SE 375px & narrow viewports)
+   ========================================================================== */
+
+@media (max-width: 389px) {
+  .top-bar {
+    padding-left: 12px;
+    padding-right: 12px;
+    gap: 6px;
+  }
+
+  .top-bar-right {
+    gap: 6px;
+  }
+
+  .sync-badge {
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+
+  .date-pill-btn {
+    padding: 0 10px;
+    font-size: 12.5px;
+  }
+
+  .date-pill-long {
+    display: none;
+  }
+
+  .date-pill-short {
+    display: inline;
+  }
+}
+
+@media (min-width: 390px) {
+  .date-pill-short {
+    display: none;
+  }
+}
+
+/* Small Screen Tuning (iPhone SE 375px & narrow viewports) */
+@media (max-width: 380px) {
+  .hero-stage {
+    gap: 8px;
+    padding: 0;
+  }
+
+  .hero-ring-wrap,
+  .hero-ring-svg {
+    width: 218px;
+    height: 218px;
+  }
+
+  .hero-ring-center {
+    inset: 26px;
+    gap: 5px;
+  }
+
+  .hero-eyebrow,
+  .hero-date-line {
+    font-size: 12px;
+  }
+
+  .hero-value {
+    font-size: 28px;
+  }
+
+  .hero-value.is-compact {
+    font-size: 22px;
+  }
+
+  .hero-context {
+    gap: 4px;
+  }
+
+  .hero-context-text {
+    font-size: 12px;
+  }
+
+  .quick-action-circle {
+    width: 50px;
+    height: 50px;
+  }
+
+  .day-circle {
+    width: 33px;
+    height: 33px;
+    font-size: 14px;
+  }
+}

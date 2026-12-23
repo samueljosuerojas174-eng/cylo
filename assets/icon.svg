@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="49%" r="50%">
+      <stop offset="0%" stop-color="#FF2D6B" stop-opacity="0.30"/>
+      <stop offset="56%" stop-color="#FF2D6B" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cyloCoralGrad" x1="120" y1="100" x2="392" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF7A9E"/>
+      <stop offset="50%" stop-color="#FF4D79"/>
+      <stop offset="100%" stop-color="#FF2D6B"/>
+    </linearGradient>
+    <linearGradient id="sheenGrad" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="38%" stop-color="#FFFFFF" stop-opacity="0.02"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Pure OLED black canvas -->
+  <rect width="512" height="512" rx="114" fill="#000000"/>
+  <rect width="512" height="512" rx="114" fill="url(#bgGlow)"/>
+  <rect x="2" y="2" width="508" height="508" rx="112" stroke="url(#sheenGrad)" stroke-width="4"/>
+
+  <!-- Silky orbital crescent (matched to high-DPI PNG geometry) -->
+  <path
+    d="M316.2 121.4C295.6 109.2 271.9 102.5 246.8 103.1C162.6 105.2 96 175.1 98.1 259.3C100.2 343.5 170.1 410.1 254.3 408C307.9 406.7 355 378 381.4 335.6C385.1 329.7 379.5 322.6 373 325.4C347.9 336.1 319.9 341.8 290.4 341.1C218.2 339.4 160.5 280.1 160.8 207.9C161.1 153.2 195.8 106.7 244.4 89.2C267.5 80.9 296.4 95.3 316.2 121.4Z"
+    fill="url(#cyloCoralGrad)"
+  />
+
+  <!-- Sculpted cycle droplet nestled in orbital hollow -->
+  <path
+    d="M310 156C310 156 367.5 220.4 367.5 263.5C367.5 295.3 341.8 321 310 321C278.2 321 252.5 295.3 252.5 263.5C252.5 220.4 310 156 310 156Z"
+    fill="url(#cyloCoralGrad)"
+  />
+
+  <!-- Delicate inner specular arc inside droplet -->
+  <path
+    d="M274.2 266.8C275.4 281.2 283.7 293.8 295.8 300.6"
+    stroke="#FFE4EC"
+    stroke-opacity="0.54"
+    stroke-width="6.5"
+    stroke-linecap="round"
+  />
+
+  <!-- Subtle orbital phase pearl -->
+  <circle cx="375" cy="160" r="15" fill="#FF7A9E"/>
+</svg>

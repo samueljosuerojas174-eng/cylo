@@ -1,0 +1,165 @@
+/* ==========================================================================
+   Cylo Design System — 3-Layer Token Architecture (Primitive -> Semantic -> Component)
+   OLED Dark Luxury Aesthetic inspired by iOS Human Interface Guidelines
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* ------------------------------------------------------------------------
+     Layer 1: Primitive Palette
+     ------------------------------------------------------------------------ */
+  --raw-black: #000000;
+  --raw-obsidian: #09090B;
+  --raw-carbon-1: #141417;
+  --raw-carbon-2: #1C1C1E;
+  --raw-carbon-3: #26262A;
+  --raw-carbon-4: #323238;
+
+  --raw-coral-300: #FF8AA8;
+  --raw-coral-400: #FF6B93;
+  --raw-coral-500: #FF4D79;
+  --raw-coral-600: #FF2D6B;
+  --raw-coral-700: #D91E5B;
+
+  --raw-teal-300: #5EEAD4;
+  --raw-teal-400: #2DD4BF;
+  --raw-teal-600: #0D9488;
+
+  --raw-amber-300: #FCD34D;
+  --raw-amber-400: #FBBF24;
+  --raw-amber-500: #F59E0B;
+
+  --raw-white: #FAFAFA;
+  --raw-zinc-300: #D4D4D8;
+  --raw-zinc-400: #A1A1AA;
+  --raw-zinc-450: #9898A0;
+  --raw-zinc-600: #52525B;
+
+  /* ------------------------------------------------------------------------
+     Layer 2: Semantic Tokens
+     ------------------------------------------------------------------------ */
+  --bg-canvas: var(--raw-black);
+  --bg-ambient: var(--raw-obsidian);
+  --bg-surface: var(--raw-carbon-1);
+  --bg-surface-elevated: var(--raw-carbon-2);
+  --bg-surface-pressed: var(--raw-carbon-3);
+  --bg-glass: rgba(20, 20, 24, 0.78);
+  --bg-glass-strong: rgba(24, 24, 28, 0.88);
+  --bg-scrim: rgba(0, 0, 0, 0.72);
+
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-subtle: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.20);
+  --border-specular: rgba(255, 255, 255, 0.15);
+
+  --text-primary: var(--raw-white);
+  --text-secondary: var(--raw-zinc-400);
+  --text-tertiary: var(--raw-zinc-450); /* Passes WCAG AA >= 4.5:1 on OLED dark */
+  --text-muted: var(--raw-zinc-600);    /* Placeholders and decorative dividers only */
+
+  --accent-period: var(--raw-coral-500);
+  --accent-period-deep: var(--raw-coral-600);
+  --accent-period-soft: rgba(255, 77, 121, 0.16);
+  --accent-period-glow: rgba(255, 45, 107, 0.34);
+  --accent-period-border: rgba(255, 77, 121, 0.42);
+  --accent-period-grad: linear-gradient(135deg, var(--raw-coral-400) 0%, var(--raw-coral-600) 100%);
+
+  --accent-fertile: var(--raw-teal-400);
+  --accent-fertile-soft: rgba(45, 212, 191, 0.14);
+  --accent-fertile-glow: rgba(45, 212, 191, 0.28);
+  --accent-fertile-border: rgba(45, 212, 191, 0.48);
+
+  --accent-amber: var(--raw-amber-500);
+  --accent-amber-text: var(--raw-amber-400);
+  --accent-amber-soft: rgba(245, 158, 11, 0.15);
+  --accent-amber-border: rgba(245, 158, 11, 0.38);
+
+  --accent-heart: #FF3B6B;
+  --accent-silver: #C8C8D0;
+  --accent-sync-ok: #34D399;
+
+  /* ------------------------------------------------------------------------
+     Typography Scale (Apple iOS Optical Discipline)
+     ------------------------------------------------------------------------ */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, system-ui, sans-serif;
+
+  --text-xs: 0.75rem;      /* 12px */
+  --text-sm: 0.8125rem;    /* 13px */
+  --text-base: 0.9375rem;  /* 15px */
+  --text-md: 1rem;         /* 16px - iOS input floor */
+  --text-lg: 1.125rem;     /* 18px */
+  --text-xl: 1.375rem;     /* 22px */
+  --text-2xl: 1.75rem;     /* 28px */
+  --text-hero: 2.75rem;    /* 44px */
+
+  --tracking-hero: -0.035em;
+  --tracking-title: -0.02em;
+  --tracking-body: -0.005em;
+  --tracking-label: 0.01em;
+
+  /* ------------------------------------------------------------------------
+     Spacing Rhythm (4 / 8px Grid) & Safe Areas
+     ------------------------------------------------------------------------ */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  --app-max-width: 480px;
+  --dock-height: 66px;
+  --dock-clearance: calc(var(--dock-height) + var(--safe-bottom) + 28px);
+
+  /* ------------------------------------------------------------------------
+     Radii & Elevation
+     ------------------------------------------------------------------------ */
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-xl: 28px;
+  --radius-pill: 9999px;
+
+  --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.45);
+  --shadow-dock: 0 14px 36px rgba(0, 0, 0, 0.72), inset 0 1px 0 var(--border-specular);
+  --shadow-sheet: 0 -12px 48px rgba(0, 0, 0, 0.78);
+  --shadow-coral: 0 8px 24px rgba(255, 45, 107, 0.36);
+
+  /* ------------------------------------------------------------------------
+     Motion Tokens (Emil Kowalski & Apple Fluid Curves)
+     ------------------------------------------------------------------------ */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+
+  --dur-press: 120ms;
+  --dur-fast: 180ms;
+  --dur-medium: 240ms;
+  --dur-sheet: 420ms;
+
+  /* ------------------------------------------------------------------------
+     Layer 3: Component Tokens & Z-Index Stack
+     ------------------------------------------------------------------------ */
+  --touch-target: 44px;
+  --icon-sm: 18px;
+  --icon-md: 22px;
+  --icon-lg: 26px;
+
+  --z-base: 1;
+  --z-sticky: 20;
+  --z-floating: 30;
+  --z-dock: 40;
+  --z-sheet-backdrop: 60;
+  --z-sheet: 70;
+  --z-toast: 90;
+  --z-auth: 100;
+}

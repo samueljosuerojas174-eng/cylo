@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#000000" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Cylo" />
+    <meta
+      name="description"
+      content="Cylo — Seguimiento privado y compartido del ciclo menstrual para pareja."
+    />
+
+    <title>Cylo — Seguimiento del ciclo</title>
+
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./assets/apple-touch-icon.png" />
+
+    <link rel="stylesheet" href="./css/tokens.css" />
+    <link rel="stylesheet" href="./css/base.css" />
+    <link rel="stylesheet" href="./css/views.css" />
+  </head>
+
+  <body data-phase="menstrual">
+    <div class="app-ambient" aria-hidden="true"></div>
+
+    <!-- Top Toast Feedback Pill -->
+    <div id="toastRegion" class="toast-region" role="status" aria-live="polite" aria-atomic="true">
+      <div id="toastPill" class="toast-pill"></div>
+    </div>
+
+    <!-- Private Couple Login Overlay (No Public Signups + Local Preview Mode) -->
+    <section id="authOverlay" class="auth-overlay" aria-label="Iniciar sesión en Cylo">
+      <div class="auth-card">
+        <div class="auth-brand">
+          <img
+            src="./assets/icon.svg"
+            alt="Logotipo de Cylo"
+            class="auth-logo-mark"
+            width="72"
+            height="72"
+          />
+          <h1 class="auth-heading">Cylo</h1>
+          <p class="auth-subcopy">
+            Seguimiento compartido del ciclo en un espacio privado para dos.
+          </p>
+        </div>
+
+        <form id="loginForm" class="auth-form" novalidate>
+          <div id="loginError" class="auth-error" role="alert" hidden></div>
+
+          <div class="field-group">
+            <label class="field-label" for="loginEmail">Correo electrónico</label>
+            <input
+              id="loginEmail"
+              name="email"
+              type="email"
+              class="field-input"
+              autocomplete="email"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="tu@correo.com…"
+              required
+            />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="loginPassword">Contraseña</label>
+            <input
+              id="loginPassword"
+              name="password"
+              type="password"
+              class="field-input"
+              autocomplete="current-password"
+              placeholder="••••••••…"
+              required
+            />
+          </div>
+
+          <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-full">
+            Iniciar sesión
+          </button>
+
+          <details class="auth-config-details">
+            <summary>Configurar proyecto Supabase (clave pública)</summary>
+            <div class="auth-config-body">
+              <div class="field-group">
+                <label class="field-label" for="cfgSupabaseUrl">URL del proyecto</label>
+                <input
+                  id="cfgSupabaseUrl"
+                  type="url"
+                  class="field-input"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="https://xxxx.supabase.co…"
+                />
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="cfgSupabaseKey">Clave pública (publishable / anon)</label>
+                <input
+                  id="cfgSupabaseKey"
+                  type="text"
+                  class="field-input"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="sb_publishable_… o eyJ…"
+                />
+              </div>
+              <button type="button" id="saveSupabaseCfgBtn" class="btn btn-secondary btn-full">
+                Guardar conexión local
+              </button>
+            </div>
+          </details>
+        </form>
+
+        <div class="auth-divider"><span>o prueba de inmediato</span></div>
+
+        <div class="auth-demo-box">
+          <p id="authConfigHint" class="auth-demo-caption">
+            Explora Cylo en modo local directamente en este dispositivo antes de conectar tu proyecto Supabase.
+          </p>
+          <button type="button" id="enterDemoBtn" class="btn btn-secondary btn-full">
+            Abrir Vista Previa Local
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Authenticated App Shell -->
+    <div id="appShell" class="app-shell" hidden>
+      <main class="app-main" id="mainContent">
+        <section id="viewToday" class="view-panel is-active" aria-label="Hoy"></section>
+        <section id="viewCalendar" class="view-panel" aria-label="Calendario" hidden></section>
+        <section id="viewInsights" class="view-panel" aria-label="Análisis" hidden></section>
+        <section id="viewProfile" class="view-panel" aria-label="Perfil" hidden></section>
+      </main>
+
+      <!-- Floating Dark-Glass iOS Bottom Tab Bar -->
+      <nav class="tab-dock-wrap" aria-label="Navegación principal">
+        <div id="tabDock" class="tab-dock" role="tablist">
+          <button type="button" class="tab-item" role="tab" data-tab="today" aria-selected="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="icon">
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 7.5v4.8l3 1.8" />
+            </svg>
+            <span class="tab-label">Hoy</span>
+          </button>
+
+          <button type="button" class="tab-item" role="tab" data-tab="calendar" aria-selected="false">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="icon">
+              <rect x="3.5" y="5" width="17" height="15.5" rx="3" />
+              <path d="M8 3.2v3.3M16 3.2v3.3M3.5 9.8h17" />
+            </svg>
+            <span class="tab-label">Calendario</span>
+          </button>
+
+          <button type="button" class="tab-item" role="tab" data-tab="insights" aria-selected="false">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="icon">
+              <path d="M4 19.5h16" />
+              <rect x="5.5" y="11" width="3" height="8.5" rx="1" />
+              <rect x="10.5" y="6.5" width="3" height="13" rx="1" />
+              <rect x="15.5" y="9" width="3" height="10.5" rx="1" />
+            </svg>
+            <span class="tab-label">Análisis</span>
+          </button>
+
+          <button type="button" class="tab-item" role="tab" data-tab="profile" aria-selected="false">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="icon">
+              <circle cx="12" cy="8.5" r="3.6" />
+              <path d="M5.2 19.5a6.8 6.8 0 0 1 13.6 0" />
+            </svg>
+            <span class="tab-label">Perfil</span>
+          </button>
+        </div>
+      </nav>
+    </div>
+
+    <!-- Reusable Gesture-Driven iOS Bottom Sheet -->
+    <div id="sheetRoot" class="sheet-root" aria-hidden="true">
+      <div class="sheet-backdrop"></div>
+      <div class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+        <div class="sheet-handle-zone">
+          <div class="sheet-handle" aria-hidden="true"></div>
+          <div class="sheet-header">
+            <div class="sheet-title-wrap">
+              <h2 id="sheetTitle" class="sheet-title"></h2>
+              <p class="sheet-subtitle" hidden></p>
+            </div>
+            <button type="button" class="sheet-close-btn" aria-label="Cerrar panel">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 6l12 12M18 6 6 18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="sheet-body"></div>
+        <div class="sheet-footer"></div>
+      </div>
+    </div>
+
+    <script type="module" src="./js/6-app.js"></script>
+  </body>
+</html>

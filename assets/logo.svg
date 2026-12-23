@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 116 48" width="116" height="48" fill="none">
+  <defs>
+    <linearGradient id="cyloMarkGrad" x1="4" y1="5" x2="36" y2="43" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF7A9E"/>
+      <stop offset="50%" stop-color="#FF4D79"/>
+      <stop offset="100%" stop-color="#FF2D6B"/>
+    </linearGradient>
+  </defs>
+
+  <g transform="translate(-9.8 -4.5) scale(0.114)">
+    <path
+      d="M316.2 121.4C295.6 109.2 271.9 102.5 246.8 103.1C162.6 105.2 96 175.1 98.1 259.3C100.2 343.5 170.1 410.1 254.3 408C307.9 406.7 355 378 381.4 335.6C385.1 329.7 379.5 322.6 373 325.4C347.9 336.1 319.9 341.8 290.4 341.1C218.2 339.4 160.5 280.1 160.8 207.9C161.1 153.2 195.8 106.7 244.4 89.2C267.5 80.9 296.4 95.3 316.2 121.4Z"
+      fill="url(#cyloMarkGrad)"
+    />
+    <path
+      d="M310 156C310 156 367.5 220.4 367.5 263.5C367.5 295.3 341.8 321 310 321C278.2 321 252.5 295.3 252.5 263.5C252.5 220.4 310 156 310 156Z"
+      fill="url(#cyloMarkGrad)"
+    />
+    <path
+      d="M274.2 266.8C275.4 281.2 283.7 293.8 295.8 300.6"
+      stroke="#FFE4EC"
+      stroke-opacity="0.58"
+      stroke-width="6.5"
+      stroke-linecap="round"
+    />
+    <circle cx="375" cy="160" r="15" fill="#FF7A9E"/>
+  </g>
+
+  <text
+    x="41"
+    y="33.5"
+    fill="#FAFAFA"
+    font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', system-ui, sans-serif"
+    font-size="26.5"
+    font-weight="700"
+    letter-spacing="-0.85"
+  >Cylo</text>
+</svg>

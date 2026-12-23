@@ -1,0 +1,371 @@
+/* ============================================================================
+   Cylo Calendar View — Continuous Month Scroll (2025-2027), 12-Month Year Grid,
+   and Bulk Multi-Day Period Editor
+   ============================================================================ */
+
+import {
+  SPANISH_MONTHS,
+  SPANISH_WEEKDAYS_SHORT,
+  getTodayISO,
+  getDaysInMonth,
+  getWeekdayUTC,
+  makeISODate,
+  iconSvg,
+} from './1-config.js';
+import { store } from './2-store-sync.js';
+
+const START_YEAR = 2025;
+const END_YEAR = 2027;
+
+export class CalendarController {
+  constructor(containerEl, { onSelectDay }) {
+    this.container = containerEl;
+    this.onSelectDay = onSelectDay;
+    this.subView = 'month'; // 'month' | 'year'
+    this.selectedYear = Number(getTodayISO().slice(0, 4));
+    if (this.selectedYear < START_YEAR || this.selectedYear > END_YEAR) {
+      this.selectedYear = 2026;
+    }
+    this.isEditMode = false;
+    this.hasScrolledToToday = false;
+    this.pendingScrollMonthKey = null;
+
+    this.bindDelegatedEvents();
+  }
+
+  setEditMode(enabled) {
+    this.isEditMode = Boolean(enabled);
+    if (this.isEditMode) {
+      this.subView = 'month';
+    }
+    this.render();
+  }
+
+  jumpToMonth(year, monthIndex) {
+    this.subView = 'month';
+    this.pendingScrollMonthKey = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+    this.render();
+    this.flushPendingScroll();
+  }
+
+  scrollToToday(smooth = true) {
+    const today = getTodayISO();
+    const key = today.slice(0, 7);
+    const el = this.container.querySelector(`[data-month-key="${key}"]`);
+    if (el) {
+      el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+    }
+  }
+
+  flushPendingScroll() {
+    if (this.subView !== 'month') return;
+    if (this.pendingScrollMonthKey) {
+      const target = this.container.querySelector(
+        `[data-month-key="${this.pendingScrollMonthKey}"]`
+      );
+      this.pendingScrollMonthKey = null;
+      if (target) {
+        requestAnimationFrame(() => {
+          target.scrollIntoView({ behavior: 'auto', block: 'start' });
+        });
+      }
+      return;
+    }
+
+    if (!this.hasScrolledToToday) {
+      this.hasScrolledToToday = true;
+      requestAnimationFrame(() => this.scrollToToday(false));
+    }
+  }
+
+  bindDelegatedEvents() {
+    this.container.addEventListener('click', async (e) => {
+      const subBtn = e.target.closest('[data-cal-subview]');
+      if (subBtn) {
+        const nextView = subBtn.dataset.calSubview;
+        if (nextView !== this.subView) {
+          this.subView = nextView;
+          if (nextView === 'year') this.isEditMode = false;
+          this.render();
+          if (nextView === 'month') this.flushPendingScroll();
+        }
+        return;
+      }
+
+      const yearBtn = e.target.closest('[data-cal-year]');
+      if (yearBtn) {
+        this.selectedYear = Number(yearBtn.dataset.calYear);
+        this.render();
+        return;
+      }
+
+      const miniMonth = e.target.closest('[data-jump-month]');
+      if (miniMonth) {
+        const [y, m] = miniMonth.dataset.jumpMonth.split('-').map(Number);
+        this.jumpToMonth(y, m - 1);
+        return;
+      }
+
+      if (e.target.closest('[data-action="toggle-edit-period"]')) {
+        this.setEditMode(!this.isEditMode);
+        if (this.isEditMode) {
+          store.notifyToast('Toca cualquier fecha para marcar o quitar periodo', 'neutral');
+        }
+        return;
+      }
+
+      if (e.target.closest('[data-action="jump-today"]')) {
+        if (this.subView !== 'month') {
+          this.subView = 'month';
+          this.render();
+        }
+        requestAnimationFrame(() => this.scrollToToday(true));
+        return;
+      }
+
+      const dayBtn = e.target.closest('[data-day-iso]');
+      if (dayBtn) {
+        const dateIso = dayBtn.dataset.dayIso;
+        if (this.isEditMode) {
+          if (navigator.vibrate) navigator.vibrate(10);
+          await store.togglePeriodDate(dateIso);
+        } else {
+          this.onSelectDay(dateIso);
+        }
+      }
+    });
+  }
+
+  render() {
+    // Preserve scroll position when re-rendering Month view in-place (e.g. toggling period days)
+    const prevScrollY = window.scrollY;
+    const wasInMonth = Boolean(this.container.querySelector('.cal-months-stream'));
+
+    const todayIso = getTodayISO();
+    const { dateMeta } = store.predictions;
+    const logsMap = store.dailyLogsMap;
+    const showCycleDays = Boolean(store.profile.show_cycle_days);
+
+    const headerHtml = `
+      <header class="cal-sticky-head">
+        <div class="cal-head-row">
+          <h1 class="screen-title">Calendario</h1>
+          <div class="segmented-control" role="tablist" aria-label="Vista del calendario">
+            <button type="button" class="segmented-btn" role="tab"
+              aria-selected="${this.subView === 'month'}" data-cal-subview="month">Mes</button>
+            <button type="button" class="segmented-btn" role="tab"
+              aria-selected="${this.subView === 'year'}" data-cal-subview="year">Año</button>
+          </div>
+        </div>
+        ${
+          this.isEditMode
+            ? `<div class="cal-edit-banner" role="status">
+                 <span class="cal-edit-banner-text">Modo edición: toca fechas para marcar o quitar días de periodo.</span>
+                 <button type="button" class="cal-edit-done-btn" data-action="toggle-edit-period">Listo</button>
+               </div>`
+            : ''
+        }
+        ${
+          this.subView === 'month'
+            ? `<div class="cal-weekdays-bar" aria-hidden="true">
+                 ${SPANISH_WEEKDAYS_SHORT.map((d) => `<span>${d}</span>`).join('')}
+               </div>`
+            : ''
+        }
+      </header>
+    `;
+
+    const legendHtml = `
+      <div class="cal-legend" aria-label="Leyenda del calendario">
+        <span class="legend-item"><span class="legend-swatch is-period"></span>Periodo</span>
+        <span class="legend-item"><span class="legend-swatch is-predicted"></span>Previsto</span>
+        ${
+          store.profile.show_fertile_window
+            ? `<span class="legend-item"><span class="legend-swatch is-fertile"></span>Fértil</span>
+               <span class="legend-item"><span class="legend-swatch is-ovulation"></span>Ovulación</span>`
+            : ''
+        }
+        <span class="legend-item"><span class="marker-heart">${iconSvg('heart-filled', 10)}</span>Relación</span>
+        <span class="legend-item"><span class="legend-swatch is-pill"></span>Pastilla</span>
+      </div>
+    `;
+
+    let bodyHtml = '';
+    if (this.subView === 'month') {
+      bodyHtml = this.renderMonthStream(todayIso, dateMeta, logsMap, showCycleDays);
+    } else {
+      bodyHtml = this.renderYearGrid(todayIso, dateMeta, logsMap);
+    }
+
+    const floatingHtml =
+      this.subView === 'month'
+        ? `<div class="cal-floating-bar">
+             <div class="cal-floating-inner">
+               <button type="button" class="cal-floating-pill is-today-jump" data-action="jump-today" aria-label="Volver al mes actual">
+                 ${iconSvg('chevron-down', 16)}
+                 <span>Volver a Hoy</span>
+               </button>
+               <button type="button" class="cal-floating-pill is-edit-period" data-action="toggle-edit-period">
+                 ${iconSvg(this.isEditMode ? 'check' : 'droplet-filled', 15)}
+                 <span>${this.isEditMode ? 'Listo' : 'Editar fechas periodo'}</span>
+               </button>
+             </div>
+           </div>`
+        : '';
+
+    this.container.innerHTML = headerHtml + legendHtml + bodyHtml + floatingHtml;
+
+    if (wasInMonth && this.subView === 'month' && !this.pendingScrollMonthKey && this.hasScrolledToToday) {
+      window.scrollTo(0, prevScrollY);
+    }
+  }
+
+  renderMonthStream(todayIso, dateMeta, logsMap, showCycleDays) {
+    const months = [];
+    for (let y = START_YEAR; y <= END_YEAR; y++) {
+      for (let m = 0; m < 12; m++) {
+        months.push(this.renderMonthBlock(y, m, todayIso, dateMeta, logsMap, showCycleDays));
+      }
+    }
+    return `<div class="cal-months-stream${this.isEditMode ? ' is-edit-mode' : ''}">${months.join('')}</div>`;
+  }
+
+  renderMonthBlock(year, monthIndex, todayIso, dateMeta, logsMap, showCycleDays) {
+    const monthKey = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+    const firstIso = makeISODate(year, monthIndex, 1);
+    const startWeekday = getWeekdayUTC(firstIso);
+    const totalDays = getDaysInMonth(year, monthIndex);
+
+    const cells = [];
+    for (let pad = 0; pad < startWeekday; pad++) {
+      cells.push('<div class="cal-day-cell is-empty" aria-hidden="true"></div>');
+    }
+
+    for (let day = 1; day <= totalDays; day++) {
+      const iso = makeISODate(year, monthIndex, day);
+      const meta = dateMeta[iso];
+      const log = logsMap[iso];
+      const isToday = iso === todayIso;
+
+      const circleClasses = ['day-circle', 'tabular'];
+      const statusParts = [];
+
+      if (meta?.isPeriod || log?.is_period) {
+        circleClasses.push('is-period');
+        if (meta?.isAlteredEpisode) circleClasses.push('is-period-altered');
+        statusParts.push('periodo');
+      } else if (meta?.isPredictedPeriod) {
+        circleClasses.push('is-predicted-period');
+        statusParts.push('periodo previsto');
+      } else if (meta?.isOvulation) {
+        circleClasses.push('is-ovulation');
+        statusParts.push('ovulación estimada');
+      } else if (meta?.isFertile) {
+        circleClasses.push('is-fertile');
+        statusParts.push('ventana fértil');
+      }
+
+      if (isToday) {
+        circleClasses.push('is-today');
+        statusParts.push('hoy');
+      }
+
+      const markers = [];
+      if (log?.intimacy_type) {
+        markers.push(`<span class="marker-heart">${iconSvg('heart-filled', 9)}</span>`);
+        statusParts.push('relación registrada');
+      }
+      if (log?.emergency_pill) {
+        markers.push('<span class="marker-dot is-pill"></span>');
+        statusParts.push('pastilla de emergencia');
+      }
+      const hasExtra = Boolean(
+        (log?.symptoms && log.symptoms.length > 0) ||
+          (log?.moods && log.moods.length > 0) ||
+          (log?.notes && log.notes.trim() !== '') ||
+          log?.weight_kg
+      );
+      if (hasExtra) {
+        markers.push('<span class="marker-dot is-note"></span>');
+        statusParts.push('registro adicional');
+      }
+
+      const ariaLabel = `${day} de ${SPANISH_MONTHS[monthIndex].toLowerCase()} de ${year}${
+        statusParts.length ? `, ${statusParts.join(', ')}` : ''
+      }`;
+
+      cells.push(`
+        <button type="button" class="cal-day-cell" data-day-iso="${iso}" aria-label="${ariaLabel}">
+          ${
+            showCycleDays
+              ? `<span class="cal-cycle-day-tag tabular">${meta?.cycleDay ?? ''}</span>`
+              : ''
+          }
+          <span class="${circleClasses.join(' ')}">${day}</span>
+          <span class="day-markers" aria-hidden="true">${markers.join('')}</span>
+        </button>
+      `);
+    }
+
+    return `
+      <section class="month-block" data-month-key="${monthKey}" aria-label="${SPANISH_MONTHS[monthIndex]} ${year}">
+        <h2 class="month-heading">
+          <span>${SPANISH_MONTHS[monthIndex]}</span>
+          <span class="month-heading-year tabular">${year}</span>
+        </h2>
+        <div class="month-grid">${cells.join('')}</div>
+      </section>
+    `;
+  }
+
+  renderYearGrid(todayIso, dateMeta, logsMap) {
+    const years = [2025, 2026, 2027];
+    const switcherHtml = `
+      <div class="year-switcher" role="tablist" aria-label="Seleccionar año">
+        ${years
+          .map(
+            (y) => `<button type="button" class="year-tab-btn tabular" role="tab"
+              aria-selected="${y === this.selectedYear}" data-cal-year="${y}">${y}</button>`
+          )
+          .join('')}
+      </div>
+    `;
+
+    const cards = [];
+    for (let m = 0; m < 12; m++) {
+      const firstIso = makeISODate(this.selectedYear, m, 1);
+      const startWeekday = getWeekdayUTC(firstIso);
+      const totalDays = getDaysInMonth(this.selectedYear, m);
+      const monthKey = `${this.selectedYear}-${String(m + 1).padStart(2, '0')}`;
+
+      const miniDays = [];
+      for (let p = 0; p < startWeekday; p++) {
+        miniDays.push('<span class="mini-day" aria-hidden="true"></span>');
+      }
+      for (let d = 1; d <= totalDays; d++) {
+        const iso = makeISODate(this.selectedYear, m, d);
+        const meta = dateMeta[iso];
+        const log = logsMap[iso];
+        const cls = ['mini-day', 'tabular'];
+        if (meta?.isPeriod || log?.is_period) {
+          cls.push('is-period');
+          if (meta?.isAlteredEpisode) cls.push('is-period-altered');
+        } else if (meta?.isPredictedPeriod) cls.push('is-predicted');
+        else if (meta?.isOvulation) cls.push('is-ovulation');
+        else if (meta?.isFertile) cls.push('is-fertile');
+        if (iso === todayIso) cls.push('is-today');
+        miniDays.push(`<span class="${cls.join(' ')}">${d}</span>`);
+      }
+
+      cards.push(`
+        <button type="button" class="mini-month-card" data-jump-month="${monthKey}"
+          aria-label="Abrir ${SPANISH_MONTHS[m]} de ${this.selectedYear}">
+          <span class="mini-month-title">${SPANISH_MONTHS[m]}</span>
+          <div class="mini-month-days" aria-hidden="true">${miniDays.join('')}</div>
+        </button>
+      `);
+    }
+
+    return `${switcherHtml}<div class="year-grid">${cards.join('')}</div>`;
+  }
+}
