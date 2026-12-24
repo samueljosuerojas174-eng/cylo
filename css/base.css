@@ -293,6 +293,7 @@ body[data-phase="luteal"] {
 }
 
 .field-select {
+  -webkit-appearance: none;
   appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23A1A1AA' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
@@ -412,6 +413,13 @@ body[data-phase="luteal"] {
   background: var(--accent-amber-soft);
   border-color: var(--accent-amber-border);
   color: var(--raw-amber-300);
+}
+
+.chip.tone-health[aria-pressed="true"],
+.chip.tone-health.is-selected {
+  background: var(--accent-health-soft);
+  border-color: var(--accent-health-border);
+  color: var(--accent-health-text);
 }
 
 /* ==========================================================================
@@ -857,7 +865,9 @@ body[data-phase="luteal"] {
   .segmented-btn,
   .stepper-btn,
   .cycle-alter-toggle,
-  .sync-badge {
+  .sync-badge,
+  .day1-quick-btn,
+  .bleed-seg-btn {
     transition-duration: 120ms !important;
   }
 
@@ -870,7 +880,9 @@ body[data-phase="luteal"] {
   .cal-day-cell:active,
   .week-day-btn:active,
   .cal-floating-pill:active,
-  .sync-badge:active {
+  .sync-badge:active,
+  .day1-quick-btn:active,
+  .bleed-seg-btn:active {
     transform: none !important;
   }
 

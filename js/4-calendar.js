@@ -1,6 +1,6 @@
 /* ============================================================================
    Cylo Calendar View — Continuous Month Scroll (2025-2027), 12-Month Year Grid,
-   and Bulk Multi-Day Period Editor
+   Spotting & Withdrawal Bleed Distinction, Intimate Health Markers & Bulk Edit
    ============================================================================ */
 
 import {
@@ -16,6 +16,19 @@ import { store } from './2-store-sync.js';
 
 const START_YEAR = 2025;
 const END_YEAR = 2027;
+
+function classifyDayBleeding(meta, log) {
+  const isSpotting = Boolean(
+    meta?.isSpotting ||
+      log?.bleeding_type === 'spotting' ||
+      (!log?.bleeding_type && log?.flow_level === 'spotting')
+  );
+  const isTruePeriod = Boolean(!isSpotting && (meta?.isPeriod || log?.is_period));
+  const isWithdrawal = Boolean(
+    isTruePeriod && (meta?.isWithdrawal || log?.bleeding_type === 'withdrawal')
+  );
+  return { isSpotting, isTruePeriod, isWithdrawal };
+}
 
 export class CalendarController {
   constructor(containerEl, { onSelectDay }) {
@@ -137,7 +150,6 @@ export class CalendarController {
   }
 
   render() {
-    // Preserve scroll position when re-rendering Month view in-place (e.g. toggling period days)
     const prevScrollY = window.scrollY;
     const wasInMonth = Boolean(this.container.querySelector('.cal-months-stream'));
 
@@ -179,6 +191,8 @@ export class CalendarController {
       <div class="cal-legend" aria-label="Leyenda del calendario">
         <span class="legend-item"><span class="legend-swatch is-period"></span>Periodo</span>
         <span class="legend-item"><span class="legend-swatch is-predicted"></span>Previsto</span>
+        <span class="legend-item"><span class="legend-swatch is-spotting"></span>Manchado</span>
+        <span class="legend-item"><span class="legend-swatch is-withdrawal"></span>Retirada</span>
         ${
           store.profile.show_fertile_window
             ? `<span class="legend-item"><span class="legend-swatch is-fertile"></span>Fértil</span>
@@ -186,7 +200,7 @@ export class CalendarController {
             : ''
         }
         <span class="legend-item"><span class="marker-heart">${iconSvg('heart-filled', 10)}</span>Relación</span>
-        <span class="legend-item"><span class="legend-swatch is-pill"></span>Pastilla</span>
+        <span class="legend-item"><span class="legend-swatch is-health"></span>Salud</span>
       </div>
     `;
 
@@ -246,17 +260,27 @@ export class CalendarController {
       const meta = dateMeta[iso];
       const log = logsMap[iso];
       const isToday = iso === todayIso;
+      const { isSpotting, isTruePeriod, isWithdrawal } = classifyDayBleeding(meta, log);
 
       const circleClasses = ['day-circle', 'tabular'];
       const statusParts = [];
 
-      if (meta?.isPeriod || log?.is_period) {
+      if (isTruePeriod) {
         circleClasses.push('is-period');
-        if (meta?.isAlteredEpisode) circleClasses.push('is-period-altered');
-        statusParts.push('periodo');
+        if (isWithdrawal) {
+          circleClasses.push('is-period-withdrawal');
+          statusParts.push('sangrado por pastilla o retirada');
+        } else if (meta?.isAlteredEpisode) {
+          circleClasses.push('is-period-altered');
+          statusParts.push('periodo en ciclo alterado');
+        } else {
+          statusParts.push('periodo');
+        }
       } else if (meta?.isPredictedPeriod) {
         circleClasses.push('is-predicted-period');
         statusParts.push('periodo previsto');
+      } else if (isSpotting) {
+        circleClasses.push('is-spotting');
       } else if (meta?.isOvulation) {
         circleClasses.push('is-ovulation');
         statusParts.push('ovulación estimada');
@@ -271,6 +295,10 @@ export class CalendarController {
       }
 
       const markers = [];
+      if (isSpotting) {
+        markers.push('<span class="marker-dot is-spotting"></span>');
+        statusParts.push('manchado');
+      }
       if (log?.intimacy_type) {
         markers.push(`<span class="marker-heart">${iconSvg('heart-filled', 9)}</span>`);
         statusParts.push('relación registrada');
@@ -278,6 +306,14 @@ export class CalendarController {
       if (log?.emergency_pill) {
         markers.push('<span class="marker-dot is-pill"></span>');
         statusParts.push('pastilla de emergencia');
+      }
+      const hasIntimateHealth = Boolean(
+        (log?.health_tags && log.health_tags.length > 0) ||
+          (log?.medication_notes && log.medication_notes.trim() !== '')
+      );
+      if (hasIntimateHealth) {
+        markers.push('<span class="marker-dot is-health"></span>');
+        statusParts.push('salud íntima o medicación');
       }
       const hasExtra = Boolean(
         (log?.symptoms && log.symptoms.length > 0) ||
@@ -346,13 +382,21 @@ export class CalendarController {
         const iso = makeISODate(this.selectedYear, m, d);
         const meta = dateMeta[iso];
         const log = logsMap[iso];
+        const { isSpotting, isTruePeriod, isWithdrawal } = classifyDayBleeding(meta, log);
         const cls = ['mini-day', 'tabular'];
-        if (meta?.isPeriod || log?.is_period) {
+        if (isTruePeriod) {
           cls.push('is-period');
-          if (meta?.isAlteredEpisode) cls.push('is-period-altered');
-        } else if (meta?.isPredictedPeriod) cls.push('is-predicted');
-        else if (meta?.isOvulation) cls.push('is-ovulation');
-        else if (meta?.isFertile) cls.push('is-fertile');
+          if (isWithdrawal) cls.push('is-period-withdrawal');
+          else if (meta?.isAlteredEpisode) cls.push('is-period-altered');
+        } else if (meta?.isPredictedPeriod) {
+          cls.push('is-predicted');
+        } else if (isSpotting) {
+          cls.push('is-spotting');
+        } else if (meta?.isOvulation) {
+          cls.push('is-ovulation');
+        } else if (meta?.isFertile) {
+          cls.push('is-fertile');
+        }
         if (iso === todayIso) cls.push('is-today');
         miniDays.push(`<span class="${cls.join(' ')}">${d}</span>`);
       }

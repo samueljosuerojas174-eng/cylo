@@ -1,18 +1,55 @@
 /* ============================================================================
-   Cylo Irregular-Cycle Prediction & Ovulation Engine (Pure ES Module)
-   Handles episode grouping, altered/outlier filtering, weighted moving average,
-   weighted dispersion, adaptive fertile windows, and smart delay detection.
+   Cylo Irregular-Cycle Prediction & Ovulation Engine v2.0 (Pure ES Module)
+   - True Period vs Spotting vs Withdrawal bleed separation
+   - 1-Day ("Day 1 only") period protection (anchors cycle without shrinking duration)
+   - EWMA (alpha = 0.38) central forecast with post-contraceptive milestone weighting
+   - Double-band range: tight recent trend window + asymmetric P10-P90 extended range
+   - Live walk-forward accuracy backtesting (MAE, +-3d hit rate, P10-P90 coverage)
+   - Personal pre-period symptom & mood pattern detector (-3..0 days before Day 1)
+   - Copper IUD 6-month adaptation timeline metadata
    ============================================================================ */
 
 import {
   PREDICTION_DEFAULTS,
   DEFAULT_PROFILE,
+  SYMPTOM_OPTIONS,
+  MOOD_OPTIONS,
   PHASE_META,
   getTodayISO,
   addDaysISO,
   diffDaysISO,
   clamp,
 } from './1-config.js';
+
+const SYMPTOM_LABEL_BY_ID = Object.fromEntries(SYMPTOM_OPTIONS.map((o) => [o.id, o.label]));
+const MOOD_LABEL_BY_ID = Object.fromEntries(MOOD_OPTIONS.map((o) => [o.id, o.label]));
+
+/**
+ * Determine whether a daily log entry represents non-cycle-resetting spotting.
+ */
+export function isSpottingEntry(entry) {
+  if (!entry || !entry.log_date) return false;
+  if (entry.bleeding_type === 'spotting') return true;
+  if (!entry.bleeding_type && entry.flow_level === 'spotting') return true;
+  return false;
+}
+
+/**
+ * Determine whether a daily log entry counts as period/withdrawal bleeding (excludes spotting).
+ */
+export function isPeriodBleedingEntry(entry) {
+  if (!entry || !entry.log_date) return false;
+  if (entry.bleeding_type === 'spotting') return false;
+  if (!entry.bleeding_type && entry.flow_level === 'spotting') return false;
+  return Boolean(entry.is_period === true);
+}
+
+/**
+ * Determine whether a bleeding entry is explicitly tagged as pill/withdrawal bleeding.
+ */
+export function isWithdrawalBleedingEntry(entry) {
+  return Boolean(isPeriodBleedingEntry(entry) && entry.bleeding_type === 'withdrawal');
+}
 
 /**
  * Compute median of a numeric array.
@@ -24,6 +61,32 @@ function computeMedian(values) {
   return sorted.length % 2 === 0
     ? (sorted[mid - 1] + sorted[mid]) / 2
     : sorted[mid];
+}
+
+/**
+ * Compute exact percentile (0..1) via linear interpolation (R-7 / PERCENTILE.INC).
+ */
+export function computePercentile(values, percentile) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0];
+  const p = clamp(percentile, 0, 1);
+  const pos = p * (sorted.length - 1);
+  const lower = Math.floor(pos);
+  const frac = pos - lower;
+  const upper = Math.min(lower + 1, sorted.length - 1);
+  return sorted[lower] + frac * (sorted[upper] - sorted[lower]);
+}
+
+/**
+ * Compute unweighted population standard deviation of a numeric array.
+ */
+function computeStdDev(values) {
+  if (values.length < 2) return 0;
+  const mean = values.reduce((acc, v) => acc + v, 0) / values.length;
+  const variance =
+    values.reduce((acc, v) => acc + Math.pow(v - mean, 2), 0) / values.length;
+  return Math.sqrt(variance);
 }
 
 /**
@@ -43,21 +106,366 @@ function computeWeightedStdDev(values) {
 }
 
 /**
- * Group consecutive is_period = true dates into discrete bleeding episodes.
+ * Compute EWMA central cycle length forecast (alpha = 0.38).
+ * When contraceptiveStartDate is provided and >= 3 valid cycles exist on/after it,
+ * smoothly re-weights in favor of post-milestone cycles while preserving stability.
+ */
+export function computeEwmaForecast(
+  validCycles,
+  {
+    alpha = PREDICTION_DEFAULTS.ewmaAlpha,
+    contraceptiveStartDate = null,
+    postThreshold = PREDICTION_DEFAULTS.iudPostCyclesThreshold,
+  } = {}
+) {
+  if (!validCycles || validCycles.length === 0) {
+    return PREDICTION_DEFAULTS.defaultCycleLength;
+  }
+
+  const runEwmaSeries = (lengths, initialSeed = lengths[0]) => {
+    let ewma = initialSeed;
+    for (let i = 1; i < lengths.length; i++) {
+      ewma = alpha * lengths[i] + (1 - alpha) * ewma;
+    }
+    return ewma;
+  };
+
+  if (contraceptiveStartDate && /^\d{4}-\d{2}-\d{2}$/.test(contraceptiveStartDate)) {
+    const preCycles = validCycles.filter((c) => c.startDate < contraceptiveStartDate);
+    const postCycles = validCycles.filter((c) => c.startDate >= contraceptiveStartDate);
+
+    if (postCycles.length >= postThreshold) {
+      const postLengths = postCycles.map((c) => c.cycleLength);
+      if (preCycles.length === 0) {
+        return runEwmaSeries(postLengths);
+      }
+      const preEwma = runEwmaSeries(preCycles.map((c) => c.cycleLength));
+      const smoothSeed = 0.25 * preEwma + 0.75 * postLengths[0];
+      return runEwmaSeries(postLengths, smoothSeed);
+    }
+  }
+
+  return runEwmaSeries(validCycles.map((c) => c.cycleLength));
+}
+
+/**
+ * Compute tight recent-trend margin and asymmetric P10-P90 extended cycle day bounds.
+ */
+function computeDoubleBandStats(validCycles, predictedCycleLength) {
+  const validLengths = validCycles.map((c) => c.cycleLength);
+  const recentLengths = validLengths.slice(-PREDICTION_DEFAULTS.recentCyclesWindow);
+  const recentSigma = recentLengths.length >= 2 ? computeStdDev(recentLengths) : 0;
+
+  let recentMarginDays = 2;
+  if (recentLengths.length >= 2) {
+    if (recentSigma < PREDICTION_DEFAULTS.irregularSigmaThreshold) {
+      // Steady recent cycles: tight +-1 to +-3 day primary window
+      recentMarginDays = clamp(
+        Math.round(recentSigma * 1.4),
+        PREDICTION_DEFAULTS.minRecentMarginDays,
+        PREDICTION_DEFAULTS.maxSteadyRecentMarginDays
+      );
+    } else {
+      recentMarginDays = clamp(Math.round(recentSigma), 3, 5);
+    }
+  }
+
+  const rawP10 =
+    validLengths.length >= 2
+      ? computePercentile(validLengths, 0.1)
+      : predictedCycleLength - recentMarginDays - 2;
+  const rawP90 =
+    validLengths.length >= 2
+      ? computePercentile(validLengths, 0.9)
+      : predictedCycleLength + recentMarginDays + 2;
+
+  const p10CycleDays = clamp(
+    Math.min(Math.round(rawP10), predictedCycleLength - recentMarginDays),
+    18,
+    60
+  );
+  const p90CycleDays = clamp(
+    Math.max(Math.round(rawP90), predictedCycleLength + recentMarginDays),
+    18,
+    65
+  );
+
+  return {
+    recentSigma,
+    recentMarginDays,
+    rawP10,
+    rawP90,
+    p10CycleDays,
+    p90CycleDays,
+  };
+}
+
+/**
+ * Live causal walk-forward backtest across valid cycles (starts once >= 3 prior valid cycles exist).
+ */
+export function computeWalkForwardBacktest(validCycles, contraceptiveStartDate = null) {
+  if (!Array.isArray(validCycles) || validCycles.length < 4) {
+    return {
+      hasEnoughData: false,
+      evaluatedCount: 0,
+      maeLast6: null,
+      maeOverall: null,
+      within3DaysPct: null,
+      within3DaysLast6Pct: null,
+      rangeCoveragePct: null,
+      records: [],
+    };
+  }
+
+  const records = [];
+  for (let t = 3; t < validCycles.length; t++) {
+    const priorValid = validCycles.slice(0, t);
+    const target = validCycles[t];
+    const causalMilestone =
+      contraceptiveStartDate && contraceptiveStartDate <= priorValid[priorValid.length - 1].startDate
+        ? contraceptiveStartDate
+        : null;
+
+    const ewmaRaw = computeEwmaForecast(priorValid, {
+      alpha: PREDICTION_DEFAULTS.ewmaAlpha,
+      contraceptiveStartDate: causalMilestone,
+    });
+    const predictedLen = clamp(Math.round(ewmaRaw), 21, 60);
+    const bands = computeDoubleBandStats(priorValid, predictedLen);
+
+    const actualLen = target.cycleLength;
+    const absError = Math.abs(actualLen - predictedLen);
+    const within3Days = absError <= 3;
+    const insideExtendedRange =
+      actualLen >= bands.p10CycleDays && actualLen <= bands.p90CycleDays;
+
+    records.push({
+      startDate: target.startDate,
+      actualLength: actualLen,
+      predictedLength: predictedLen,
+      p10Days: bands.p10CycleDays,
+      p90Days: bands.p90CycleDays,
+      absError,
+      within3Days,
+      insideExtendedRange,
+    });
+  }
+
+  const last6 = records.slice(-6);
+  const maeOverall = Number(
+    (records.reduce((sum, r) => sum + r.absError, 0) / records.length).toFixed(1)
+  );
+  const maeLast6 = Number(
+    (last6.reduce((sum, r) => sum + r.absError, 0) / last6.length).toFixed(1)
+  );
+  const within3DaysPct = Math.round(
+    (records.filter((r) => r.within3Days).length / records.length) * 100
+  );
+  const within3DaysLast6Pct = Math.round(
+    (last6.filter((r) => r.within3Days).length / last6.length) * 100
+  );
+  const rangeCoveragePct = Math.round(
+    (records.filter((r) => r.insideExtendedRange).length / records.length) * 100
+  );
+
+  return {
+    hasEnoughData: true,
+    evaluatedCount: records.length,
+    maeLast6,
+    maeOverall,
+    within3DaysPct,
+    within3DaysLast6Pct,
+    rangeCoveragePct,
+    records,
+  };
+}
+
+/**
+ * Analyze recurring symptoms & moods in the [-3 .. 0] day window prior to confirmed period starts.
+ * Surfaces signals appearing in >= 2 distinct true period cycles.
+ */
+export function computeSymptomPatterns(episodes, dailyLogsMap = {}) {
+  const trueEpisodes = (episodes || []).filter((ep) => !ep.isWithdrawal);
+  if (trueEpisodes.length < 2) return [];
+
+  const tracker = new Map();
+
+  for (const ep of trueEpisodes) {
+    const seenInEpisode = new Set();
+    for (let offset = -3; offset <= 0; offset++) {
+      const iso = addDaysISO(ep.startDate, offset);
+      const log = dailyLogsMap[iso];
+      if (!log) continue;
+
+      const daysBefore = Math.abs(offset);
+      const signals = [
+        ...(Array.isArray(log.symptoms)
+          ? log.symptoms.map((id) => ({ key: `symptom:${id}`, id, kind: 'symptom', label: SYMPTOM_LABEL_BY_ID[id] || id }))
+          : []),
+        ...(Array.isArray(log.moods)
+          ? log.moods.map((id) => ({ key: `mood:${id}`, id, kind: 'mood', label: MOOD_LABEL_BY_ID[id] || id }))
+          : []),
+      ];
+
+      for (const sig of signals) {
+        if (!sig.id) continue;
+        let rec = tracker.get(sig.key);
+        if (!rec) {
+          rec = {
+            id: sig.id,
+            kind: sig.kind,
+            label: sig.label,
+            episodesSet: new Set(),
+            daysBeforeList: [],
+          };
+          tracker.set(sig.key, rec);
+        }
+        if (!seenInEpisode.has(sig.key)) {
+          seenInEpisode.add(sig.key);
+          rec.episodesSet.add(ep.startDate);
+        }
+        rec.daysBeforeList.push(daysBefore);
+      }
+    }
+  }
+
+  const patterns = [];
+  for (const rec of tracker.values()) {
+    const cyclesCount = rec.episodesSet.size;
+    if (cyclesCount < 2) continue;
+
+    const preDays = rec.daysBeforeList.filter((d) => d > 0);
+    let minDaysBefore = 0;
+    let maxDaysBefore = 0;
+    let summary = '';
+
+    if (preDays.length > 0) {
+      minDaysBefore = Math.min(...preDays);
+      maxDaysBefore = Math.max(...preDays);
+      if (minDaysBefore === maxDaysBefore) {
+        summary = `${rec.label} suele aparecer ${minDaysBefore} ${
+          minDaysBefore === 1 ? 'día' : 'días'
+        } antes del Día 1`;
+      } else {
+        summary = `${rec.label} suele aparecer ${minDaysBefore}–${maxDaysBefore} días antes del Día 1`;
+      }
+    } else {
+      summary = `${rec.label} suele aparecer al iniciar el Día 1`;
+    }
+
+    patterns.push({
+      id: rec.id,
+      kind: rec.kind,
+      label: rec.label,
+      cyclesCount,
+      totalEvaluatedCycles: trueEpisodes.length,
+      prevalencePct: Math.round((cyclesCount / trueEpisodes.length) * 100),
+      minDaysBefore,
+      maxDaysBefore,
+      summary,
+    });
+  }
+
+  patterns.sort((a, b) => {
+    if (b.cyclesCount !== a.cyclesCount) return b.cyclesCount - a.cyclesCount;
+    if (a.kind !== b.kind) return a.kind === 'symptom' ? -1 : 1;
+    return a.label.localeCompare(b.label, 'es');
+  });
+
+  return patterns.slice(0, 6);
+}
+
+/**
+ * Compute contraceptive timeline & Copper IUD 6-month adaptation status.
+ */
+export function computeContraceptiveMeta(profile = DEFAULT_PROFILE, referenceDate = getTodayISO()) {
+  const method = profile?.contraceptive_method || 'none';
+  const rawStart =
+    typeof profile?.contraceptive_start_date === 'string'
+      ? profile.contraceptive_start_date.trim().slice(0, 10)
+      : null;
+  const startDate = rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : null;
+  const isCopperIud = method === 'copper_iud';
+
+  if (!startDate) {
+    return {
+      method,
+      startDate: null,
+      isCopperIud,
+      isInAdaptation: false,
+      adaptationMonth: null,
+      totalAdaptationMonths: PREDICTION_DEFAULTS.iudAdaptationMonths,
+      pillLabel: '',
+      noteText: '',
+    };
+  }
+
+  const [sy, sm, sd] = startDate.split('-').map(Number);
+  const [ry, rm, rd] = referenceDate.split('-').map(Number);
+  const monthsElapsed = (ry - sy) * 12 + (rm - sm) - (rd < sd ? 1 : 0);
+  const totalMonths = PREDICTION_DEFAULTS.iudAdaptationMonths || 6;
+
+  const isInAdaptation =
+    isCopperIud && startDate <= referenceDate && monthsElapsed >= 0 && monthsElapsed < totalMonths;
+  const adaptationMonth = isInAdaptation ? monthsElapsed + 1 : null;
+
+  return {
+    method,
+    startDate,
+    isCopperIud,
+    isInAdaptation,
+    adaptationMonth,
+    totalAdaptationMonths: totalMonths,
+    pillLabel: isInAdaptation
+      ? `Adaptación DIU de cobre • Mes ${adaptationMonth} de ${totalMonths}`
+      : '',
+    noteText: isInAdaptation
+      ? 'Durante los primeros 6 meses es normal notar flujo más abundante o manchado intermenstrual. Regístralo como Manchado para mantener intactos tus cálculos.'
+      : '',
+  };
+}
+
+/**
+ * Group consecutive true period / withdrawal bleeding dates into discrete episodes.
+ * Spotting-only dates NEVER create an episode or reset Day 1; mid-period spotting
+ * between two adjacent period days of the same type bridges smoothly without splitting.
  */
 export function groupPeriodEpisodes(dailyLogsMap) {
-  const periodDates = Object.values(dailyLogsMap || {})
-    .filter((entry) => Boolean(entry && entry.is_period && entry.log_date))
-    .map((entry) => entry.log_date)
-    .sort();
+  const map = dailyLogsMap || {};
+  const bleedingEntries = Object.values(map)
+    .filter(isPeriodBleedingEntry)
+    .sort((a, b) => a.log_date.localeCompare(b.log_date));
 
   const episodes = [];
-  for (const dateIso of periodDates) {
+  for (const entry of bleedingEntries) {
+    const dateIso = entry.log_date;
+    const entryIsWithdrawal = isWithdrawalBleedingEntry(entry);
     const last = episodes[episodes.length - 1];
-    if (last && diffDaysISO(last.endDate, dateIso) === 1) {
+
+    let canMergeWithLast = false;
+    if (last && last.isWithdrawal === entryIsWithdrawal) {
+      const gap = diffDaysISO(last.endDate, dateIso);
+      if (gap === 1) {
+        canMergeWithLast = true;
+      } else if (gap > 1 && gap <= 3) {
+        // Bridge if every intermediate day is logged as spotting (prevents splitting one period)
+        let allIntermediateSpotting = true;
+        for (let step = 1; step < gap; step++) {
+          const midIso = addDaysISO(last.endDate, step);
+          if (!isSpottingEntry(map[midIso])) {
+            allIntermediateSpotting = false;
+            break;
+          }
+        }
+        canMergeWithLast = allIntermediateSpotting;
+      }
+    }
+
+    if (canMergeWithLast) {
       last.endDate = dateIso;
       last.dates.push(dateIso);
-      last.durationDays = last.dates.length;
+      last.durationDays = diffDaysISO(last.startDate, last.endDate) + 1;
+      last.isSingleDay = last.durationDays === 1;
     } else {
       episodes.push({
         id: dateIso,
@@ -65,10 +473,33 @@ export function groupPeriodEpisodes(dailyLogsMap) {
         endDate: dateIso,
         durationDays: 1,
         dates: [dateIso],
+        isWithdrawal: entryIsWithdrawal,
+        isSingleDay: true,
       });
     }
   }
   return episodes;
+}
+
+/**
+ * Compute average period duration while excluding withdrawal episodes AND excluding
+ * single-day ("Day 1 only", duration === 1) episodes whenever multi-day episodes exist
+ * (and preserving the 5-day default if only single-day starts exist).
+ */
+function computeEffectivePeriodDuration(episodesPool, cfg) {
+  if (!cfg.auto_calculate && Number(cfg.period_length_override) > 0) {
+    return clamp(Math.round(Number(cfg.period_length_override)), 1, 15);
+  }
+
+  const normalPool = (episodesPool || []).filter((ep) => !ep.isWithdrawal);
+  const multiDayPool = normalPool.filter((ep) => ep.durationDays > 1);
+  if (multiDayPool.length === 0) {
+    return PREDICTION_DEFAULTS.defaultPeriodLength;
+  }
+
+  const recentMultiDay = multiDayPool.slice(-PREDICTION_DEFAULTS.recentEpisodesWindow);
+  const totalDays = recentMultiDay.reduce((sum, ep) => sum + ep.durationDays, 0);
+  return clamp(Math.round(totalDays / recentMultiDay.length), 1, 12);
 }
 
 /**
@@ -93,8 +524,6 @@ function computeFertileWindowOffsets({
   let endOffset;
 
   if (isIrregularMode && Number.isFinite(shortestValidCycle) && Number.isFinite(longestValidCycle)) {
-    // Adaptive formula: [shortestValidCycle - 18, longestValidCycle - 11] anchored to cycle start
-    // Convert 1-based cycle day to 0-based offset from cycleStart
     let rawStart = Math.max(avgPeriodDuration, shortestValidCycle - 18 - 1);
     let rawEnd = Math.min(cycleLength - 3, longestValidCycle - 11 - 1);
 
@@ -103,7 +532,6 @@ function computeFertileWindowOffsets({
 
     const maxSpan = PREDICTION_DEFAULTS.maxFertileWindowDays;
     if (rawEnd - rawStart + 1 > maxSpan) {
-      // Center sensibly around ovulation (sperm survival biases ~7 days pre-ovulation, 4 post)
       startOffset = Math.max(rawStart, ovulationOffset - 7);
       endOffset = startOffset + maxSpan - 1;
       if (endOffset > rawEnd) {
@@ -115,12 +543,10 @@ function computeFertileWindowOffsets({
       endOffset = rawEnd;
     }
   } else {
-    // Classic fertile window: 5 days prior through 1 day after ovulation
     startOffset = Math.max(avgPeriodDuration, ovulationOffset - 5);
     endOffset = Math.min(cycleLength - 3, ovulationOffset + 1);
   }
 
-  // Guarantee ovulation sits cleanly inside fertile bounds
   startOffset = Math.min(startOffset, ovulationOffset);
   endOffset = Math.max(endOffset, ovulationOffset);
 
@@ -144,54 +570,65 @@ export function computePredictions({
     16
   );
 
+  const contraceptiveMeta = computeContraceptiveMeta(cfg, referenceDate);
   const allLogs = Object.values(dailyLogsMap || {});
   const episodes = groupPeriodEpisodes(dailyLogsMap);
 
-  // Determine whether the latest episode is currently ongoing around referenceDate
-  const lastEpisode = episodes.length ? episodes[episodes.length - 1] : null;
-  const priorEpisodes = episodes.length > 1 ? episodes.slice(0, -1) : [];
-  let prelimPeriodDuration = PREDICTION_DEFAULTS.defaultPeriodLength;
-  if (!cfg.auto_calculate && Number(cfg.period_length_override) > 0) {
-    prelimPeriodDuration = clamp(Math.round(Number(cfg.period_length_override)), 1, 15);
-  } else if (priorEpisodes.length > 0) {
-    const recentPrior = priorEpisodes.slice(-PREDICTION_DEFAULTS.recentEpisodesWindow);
-    const priorDays = recentPrior.reduce((sum, ep) => sum + ep.durationDays, 0);
-    prelimPeriodDuration = clamp(Math.round(priorDays / recentPrior.length), 1, 12);
+  // Determine the active baseline anchor episode:
+  // A trailing withdrawal bleed does NOT reset the normal baseline anchor unless
+  // no prior normal period exists or > 60 days have elapsed without another normal period.
+  const rawLastEpisode = episodes.length ? episodes[episodes.length - 1] : null;
+  const lastNormalEpisode = [...episodes].reverse().find((ep) => !ep.isWithdrawal) || null;
+
+  let anchorEpisode = rawLastEpisode;
+  let trailingWithdrawalEpisodes = [];
+  if (rawLastEpisode && rawLastEpisode.isWithdrawal && lastNormalEpisode) {
+    const daysSinceLastNormal = diffDaysISO(lastNormalEpisode.startDate, referenceDate);
+    if (daysSinceLastNormal <= PREDICTION_DEFAULTS.maxValidCycle) {
+      anchorEpisode = lastNormalEpisode;
+      const anchorIdx = episodes.indexOf(lastNormalEpisode);
+      trailingWithdrawalEpisodes = episodes.slice(anchorIdx + 1);
+    }
   }
 
-  const lastEpisodeLooksOngoing = Boolean(
-    lastEpisode &&
-      referenceDate >= lastEpisode.startDate &&
-      referenceDate <= addDaysISO(lastEpisode.startDate, prelimPeriodDuration - 1) &&
-      lastEpisode.durationDays < prelimPeriodDuration
+  const priorEpisodesBeforeAnchor = anchorEpisode
+    ? episodes.slice(0, episodes.indexOf(anchorEpisode))
+    : [];
+
+  const prelimPeriodDuration = computeEffectivePeriodDuration(priorEpisodesBeforeAnchor, cfg);
+  const anchorLooksOngoing = Boolean(
+    anchorEpisode &&
+      !anchorEpisode.isWithdrawal &&
+      referenceDate >= anchorEpisode.startDate &&
+      referenceDate <= addDaysISO(anchorEpisode.startDate, prelimPeriodDuration - 1) &&
+      anchorEpisode.durationDays < prelimPeriodDuration
   );
 
-  // Compute average period duration from the last 8 completed episodes
   const completedEpisodesForDuration =
-    lastEpisodeLooksOngoing && episodes.length > 1 ? priorEpisodes : episodes;
+    anchorLooksOngoing && priorEpisodesBeforeAnchor.length > 0
+      ? priorEpisodesBeforeAnchor
+      : episodes.filter((ep) => !trailingWithdrawalEpisodes.includes(ep));
 
-  let avgPeriodDuration = PREDICTION_DEFAULTS.defaultPeriodLength;
-  if (!cfg.auto_calculate && Number(cfg.period_length_override) > 0) {
-    avgPeriodDuration = clamp(Math.round(Number(cfg.period_length_override)), 1, 15);
-  } else if (completedEpisodesForDuration.length > 0) {
-    const recentEps = completedEpisodesForDuration.slice(-PREDICTION_DEFAULTS.recentEpisodesWindow);
-    const totalDays = recentEps.reduce((sum, ep) => sum + ep.durationDays, 0);
-    avgPeriodDuration = clamp(Math.round(totalDays / recentEps.length), 1, 12);
-  }
+  const avgPeriodDuration = computeEffectivePeriodDuration(completedEpisodesForDuration, cfg);
 
-  // Build completed cycles between consecutive episodes
+  // Build completed cycles between consecutive episodes (excluding trailing in-cycle withdrawal bleeds)
+  const episodesForCompletedCycles =
+    trailingWithdrawalEpisodes.length > 0
+      ? episodes.slice(0, episodes.indexOf(anchorEpisode) + 1)
+      : episodes;
+
   const completedCycles = [];
-  for (let i = 0; i < episodes.length - 1; i++) {
-    const currentEp = episodes[i];
-    const nextEp = episodes[i + 1];
+  for (let i = 0; i < episodesForCompletedCycles.length - 1; i++) {
+    const currentEp = episodesForCompletedCycles[i];
+    const nextEp = episodesForCompletedCycles[i + 1];
     const startDate = currentEp.startDate;
     const endDate = addDaysISO(nextEp.startDate, -1);
     const cycleLength = diffDaysISO(startDate, nextEp.startDate);
 
-    // Inspect daily_logs inside [startDate, endDate] for emergency pill records
     const pillDates = allLogs
       .filter(
         (log) =>
+          log &&
           log.emergency_pill &&
           log.log_date >= startDate &&
           log.log_date <= endDate
@@ -200,6 +637,8 @@ export function computePredictions({
       .sort();
 
     const hasEmergencyPill = pillDates.length > 0;
+    const isWithdrawalEpisode = Boolean(currentEp.isWithdrawal);
+    const interruptedByWithdrawal = Boolean(nextEp.isWithdrawal);
     const override = cycleOverridesMap[startDate] || null;
     const nextOverride = cycleOverridesMap[nextEp.startDate] || null;
     const isManualAltered = Boolean(override && override.is_altered);
@@ -207,11 +646,20 @@ export function computePredictions({
     const isOutlierLong = cycleLength > PREDICTION_DEFAULTS.maxValidCycle;
     const isOutlierLength = isOutlierShort || isOutlierLong;
 
-    const isAltered = isManualAltered || hasEmergencyPill || isOutlierLength;
+    const isAltered =
+      isManualAltered ||
+      isWithdrawalEpisode ||
+      interruptedByWithdrawal ||
+      hasEmergencyPill ||
+      isOutlierLength;
 
     let alterationReason = '';
     if (isManualAltered && override.alteration_reason) {
       alterationReason = override.alteration_reason;
+    } else if (isWithdrawalEpisode) {
+      alterationReason = 'Sangrado por pastilla / retirada';
+    } else if (interruptedByWithdrawal) {
+      alterationReason = 'Ciclo interrumpido por sangrado de pastilla / retirada';
     } else if (isManualAltered) {
       alterationReason = 'Ciclo marcado como alterado';
     } else if (hasEmergencyPill) {
@@ -231,6 +679,8 @@ export function computePredictions({
       nextStartDate: nextEp.startDate,
       periodEndDate: currentEp.endDate,
       periodDuration: currentEp.durationDays,
+      isSingleDayStart: currentEp.isSingleDay,
+      isWithdrawalEpisode,
       cycleLength,
       hasEmergencyPill,
       pillDates,
@@ -241,38 +691,31 @@ export function computePredictions({
     });
   }
 
-  // Filter out altered and outlier cycles for baseline statistics
+  // Filter out altered, withdrawal, and outlier cycles for baseline statistics
   const validCycles = completedCycles.filter((c) => !c.isAltered);
   const validLengths = validCycles.map((c) => c.cycleLength);
 
-  let weightedAvgRaw = PREDICTION_DEFAULTS.defaultCycleLength;
+  let ewmaRaw = PREDICTION_DEFAULTS.defaultCycleLength;
   let overallMedian = PREDICTION_DEFAULTS.defaultCycleLength;
   let predictedCycleLength = PREDICTION_DEFAULTS.defaultCycleLength;
   let sigma = 0;
 
   if (!cfg.auto_calculate && Number(cfg.cycle_length_override) > 0) {
     predictedCycleLength = clamp(Math.round(Number(cfg.cycle_length_override)), 18, 60);
-    weightedAvgRaw = predictedCycleLength;
+    ewmaRaw = predictedCycleLength;
     overallMedian = validLengths.length ? computeMedian(validLengths) : predictedCycleLength;
     sigma = validLengths.length >= 2 ? computeWeightedStdDev(validLengths) : 0;
   } else if (validCycles.length > 0) {
-    const recentValid = validCycles.slice(-PREDICTION_DEFAULTS.recentCyclesWindow);
-    const configuredWeights = PREDICTION_DEFAULTS.recentWeights || [];
-    const weightOffset = Math.max(0, configuredWeights.length - recentValid.length);
-    const weights = recentValid.map(
-      (_, idx) => configuredWeights[weightOffset + idx] ?? 1 + idx * 0.5
-    );
-    const weightSum = weights.reduce((a, b) => a + b, 0);
-    weightedAvgRaw =
-      recentValid.reduce((sum, c, idx) => sum + c.cycleLength * weights[idx], 0) /
-      weightSum;
-
+    ewmaRaw = computeEwmaForecast(validCycles, {
+      alpha: PREDICTION_DEFAULTS.ewmaAlpha,
+      contraceptiveStartDate: contraceptiveMeta.startDate,
+    });
     overallMedian = computeMedian(validLengths);
-    const blended = 0.8 * weightedAvgRaw + 0.2 * overallMedian;
-    predictedCycleLength = clamp(Math.round(blended), 21, 60);
+    predictedCycleLength = clamp(Math.round(ewmaRaw), 21, 60);
     sigma = computeWeightedStdDev(validLengths);
   }
 
+  const bandStats = computeDoubleBandStats(validCycles, predictedCycleLength);
   const marginDays = clamp(
     Math.round(sigma),
     PREDICTION_DEFAULTS.minMarginDays,
@@ -282,15 +725,19 @@ export function computePredictions({
   const shortestValidCycle = validLengths.length ? Math.min(...validLengths) : predictedCycleLength;
   const longestValidCycle = validLengths.length ? Math.max(...validLengths) : predictedCycleLength;
 
-  // Count emergency pills logged + altered pill overrides not already linked to a logged pill
+  // Live walk-forward accuracy metrics & recurring pre-period symptom patterns
+  const backtest = computeWalkForwardBacktest(validCycles, contraceptiveMeta.startDate);
+  const symptomPatterns = computeSymptomPatterns(episodes, dailyLogsMap);
+
   const loggedEmergencyPillDates = allLogs
-    .filter((l) => Boolean(l.emergency_pill))
+    .filter((l) => Boolean(l && l.emergency_pill))
     .map((l) => l.log_date);
+  const withdrawalEpisodeCount = episodes.filter((ep) => ep.isWithdrawal).length;
   const pillAssociatedOverrides = Object.values(cycleOverridesMap || {}).filter(
     (ov) =>
       ov &&
       ov.is_altered &&
-      /pastilla|emergencia/i.test(ov.alteration_reason || '')
+      /pastilla|emergencia|retirada/i.test(ov.alteration_reason || '')
   );
   const alteredCyclesCount = completedCycles.filter((c) => c.isAltered).length;
 
@@ -301,6 +748,8 @@ export function computePredictions({
       dateMeta[iso] = {
         date: iso,
         isPeriod: false,
+        isSpotting: false,
+        isWithdrawal: false,
         isPredictedPeriod: false,
         isOngoingProjection: false,
         isFertile: false,
@@ -313,35 +762,47 @@ export function computePredictions({
     return dateMeta[iso];
   };
 
-  // 1. Mark all historical confirmed periods & assign historical cycle-day numbers
+  // Mark spotting days distinctly (never starts a cycle or marks isPeriod)
+  for (const log of allLogs) {
+    if (isSpottingEntry(log)) {
+      const m = ensureDateMeta(log.log_date);
+      m.isSpotting = true;
+    }
+  }
+
+  // 1. Mark all historical confirmed periods & withdrawal bleeds
   for (let i = 0; i < episodes.length; i++) {
     const ep = episodes[i];
-    const nextEp = episodes[i + 1] || null;
     const epOverride = cycleOverridesMap[ep.startDate];
-    const cycleRecord = completedCycles[i] || null;
-    const epAltered = Boolean(epOverride?.is_altered || cycleRecord?.isAltered);
+    const cycleRecord = completedCycles.find((c) => c.startDate === ep.startDate) || null;
+    const epAltered = Boolean(ep.isWithdrawal || epOverride?.is_altered || cycleRecord?.isAltered);
 
     for (const d of ep.dates) {
       const m = ensureDateMeta(d);
       m.isPeriod = true;
+      m.isSpotting = false;
+      m.isWithdrawal = Boolean(ep.isWithdrawal || isWithdrawalBleedingEntry(dailyLogsMap[d]));
       m.isAlteredEpisode = epAltered;
       m.phase = 'menstrual';
     }
+  }
 
-    // Assign 1-based cycle day numbers across each historical completed cycle
-    if (nextEp) {
-      const len = diffDaysISO(ep.startDate, nextEp.startDate);
-      for (let offset = 0; offset < len; offset++) {
-        const iso = addDaysISO(ep.startDate, offset);
-        const m = ensureDateMeta(iso);
-        m.cycleDay = offset + 1;
-        if (!m.phase) m.phase = offset < ep.durationDays ? 'menstrual' : 'follicular';
-      }
+  // Assign 1-based cycle day numbers across historical completed cycles
+  for (const c of completedCycles) {
+    for (let offset = 0; offset < c.cycleLength; offset++) {
+      const iso = addDaysISO(c.startDate, offset);
+      const m = ensureDateMeta(iso);
+      m.cycleDay = offset + 1;
+      if (!m.phase) m.phase = offset < c.periodDuration ? 'menstrual' : 'follicular';
     }
   }
 
-  // 2. Active cycle state, ongoing period projection, and 6-cycle forward projections
+  // 2. Active cycle state, ongoing period projection, double-band ranges, and 6-cycle forward projections
   let predictedStart = null;
+  let recentWindowStart = null;
+  let recentWindowEnd = null;
+  let extendedRangeStart = null;
+  let extendedRangeEnd = null;
   let probableRangeStart = null;
   let probableRangeEnd = null;
   let ovulationDate = null;
@@ -353,38 +814,49 @@ export function computePredictions({
   let activePeriodDay = null;
   let currentCycleDay = null;
   let currentCycleHasEmergencyPill = false;
+  let currentCycleHasWithdrawal = trailingWithdrawalEpisodes.length > 0;
   let currentCycleIsAltered = false;
   let daysUntilNext = null;
   let delayDays = 0;
-  let delayStatus = 'none'; // 'none' | 'within_variation' | 'outside_pattern'
+  let delayStatus = 'none'; // 'none' | 'within_recent_trend' | 'within_extended_range' | 'outside_pattern'
   let currentPhaseKey = 'follicular';
   let ringProgress = 0;
 
-  if (lastEpisode) {
-    currentCycleDay = diffDaysISO(lastEpisode.startDate, referenceDate) + 1;
-    const projectedPeriodEnd = addDaysISO(lastEpisode.startDate, avgPeriodDuration - 1);
+  if (anchorEpisode) {
+    currentCycleDay = diffDaysISO(anchorEpisode.startDate, referenceDate) + 1;
+    const projectedPeriodEnd = addDaysISO(anchorEpisode.startDate, avgPeriodDuration - 1);
 
-    // Check emergency pill or override inside the active cycle
     currentCycleHasEmergencyPill = allLogs.some(
-      (log) => log.emergency_pill && log.log_date >= lastEpisode.startDate
+      (log) => log && log.emergency_pill && log.log_date >= anchorEpisode.startDate
     );
-    const activeOverride = cycleOverridesMap[lastEpisode.startDate];
+    const activeOverride = cycleOverridesMap[anchorEpisode.startDate];
     currentCycleIsAltered = Boolean(
-      currentCycleHasEmergencyPill || activeOverride?.is_altered
+      currentCycleHasEmergencyPill ||
+        currentCycleHasWithdrawal ||
+        anchorEpisode.isWithdrawal ||
+        activeOverride?.is_altered
     );
 
-    // Ongoing period projection: if today is within [startDate .. startDate + avgPeriodDuration - 1]
-    if (referenceDate >= lastEpisode.startDate && referenceDate <= projectedPeriodEnd) {
+    const todayEntry = dailyLogsMap[referenceDate];
+    const todayIsTruePeriod = Boolean(
+      isPeriodBleedingEntry(todayEntry) && !isWithdrawalBleedingEntry(todayEntry)
+    );
+
+    // Ongoing period projection from Day 1 (including 1-day "Me llego hoy" logs)
+    if (
+      !anchorEpisode.isWithdrawal &&
+      referenceDate >= anchorEpisode.startDate &&
+      referenceDate <= projectedPeriodEnd
+    ) {
       isInActivePeriod = true;
       activePeriodDay = currentCycleDay;
-      activePeriodConfirmed = Boolean(dailyLogsMap[referenceDate]?.is_period);
+      activePeriodConfirmed = todayIsTruePeriod;
 
-      // Project remaining days past lastEpisode.endDate up to projectedPeriodEnd
-      const nextUnloggedStart = addDaysISO(lastEpisode.endDate, 1);
+      const nextUnloggedStart = addDaysISO(anchorEpisode.endDate, 1);
       if (nextUnloggedStart <= projectedPeriodEnd) {
         let cur = nextUnloggedStart;
         while (cur <= projectedPeriodEnd) {
-          if (!dailyLogsMap[cur]?.is_period) {
+          if (!isPeriodBleedingEntry(dailyLogsMap[cur])) {
             const m = ensureDateMeta(cur);
             m.isPredictedPeriod = true;
             m.isOngoingProjection = true;
@@ -394,23 +866,36 @@ export function computePredictions({
           cur = addDaysISO(cur, 1);
         }
       }
-    } else if (dailyLogsMap[referenceDate]?.is_period) {
-      // User explicitly logged period past average duration (e.g. day 6 or 7)
+    } else if (
+      todayIsTruePeriod &&
+      anchorEpisode === rawLastEpisode
+    ) {
       isInActivePeriod = true;
       activePeriodDay = currentCycleDay;
       activePeriodConfirmed = true;
     }
 
-    // Primary next predicted period
-    predictedStart = addDaysISO(lastEpisode.startDate, predictedCycleLength);
-    probableRangeStart = addDaysISO(predictedStart, -marginDays);
-    probableRangeEnd = addDaysISO(predictedStart, marginDays);
+    // EWMA central prediction + Double-Band ranges anchored to anchorEpisode.startDate
+    predictedStart = addDaysISO(anchorEpisode.startDate, predictedCycleLength);
+    recentWindowStart = addDaysISO(predictedStart, -bandStats.recentMarginDays);
+    recentWindowEnd = addDaysISO(predictedStart, bandStats.recentMarginDays);
+    extendedRangeStart = addDaysISO(anchorEpisode.startDate, bandStats.p10CycleDays);
+    extendedRangeEnd = addDaysISO(anchorEpisode.startDate, bandStats.p90CycleDays);
+
+    // Keep legacy aliases pointing to primary recent trend window / extended bounds cleanly
+    probableRangeStart = recentWindowStart;
+    probableRangeEnd = extendedRangeEnd;
 
     daysUntilNext = diffDaysISO(referenceDate, predictedStart);
     if (!isInActivePeriod && daysUntilNext < 0) {
       delayDays = Math.abs(daysUntilNext);
-      delayStatus =
-        referenceDate <= probableRangeEnd ? 'within_variation' : 'outside_pattern';
+      if (referenceDate <= recentWindowEnd) {
+        delayStatus = 'within_recent_trend';
+      } else if (referenceDate <= extendedRangeEnd) {
+        delayStatus = 'within_extended_range';
+      } else {
+        delayStatus = 'outside_pattern';
+      }
     }
 
     // Project current cycle (k=0) and future cycles (k=1..N)
@@ -418,18 +903,15 @@ export function computePredictions({
     for (let k = 0; k <= totalCyclesToProject; k++) {
       const cycleStart =
         k === 0
-          ? lastEpisode.startDate
-          : addDaysISO(lastEpisode.startDate, k * predictedCycleLength);
-      const nextStart = addDaysISO(lastEpisode.startDate, (k + 1) * predictedCycleLength);
+          ? anchorEpisode.startDate
+          : addDaysISO(anchorEpisode.startDate, k * predictedCycleLength);
 
-      // Cycle-day numbering across active & projected cycles
       for (let offset = 0; offset < predictedCycleLength; offset++) {
         const iso = addDaysISO(cycleStart, offset);
         const m = ensureDateMeta(iso);
         if (m.cycleDay === null) m.cycleDay = offset + 1;
       }
 
-      // Future predicted period circles (skip k=0 since ongoing is handled above)
       if (k > 0) {
         for (let p = 0; p < avgPeriodDuration; p++) {
           const iso = addDaysISO(cycleStart, p);
@@ -441,7 +923,6 @@ export function computePredictions({
         }
       }
 
-      // Ovulation & adaptive fertile window
       const { ovulationOffset, startOffset, endOffset } = computeFertileWindowOffsets({
         cycleLength: predictedCycleLength,
         avgPeriodDuration,
@@ -479,7 +960,6 @@ export function computePredictions({
         }
       }
 
-      // Fill follicular / luteal phase labels for remaining cycle days
       for (let offset = 0; offset < predictedCycleLength; offset++) {
         const iso = addDaysISO(cycleStart, offset);
         const m = ensureDateMeta(iso);
@@ -489,7 +969,17 @@ export function computePredictions({
       }
     }
 
-    // Current phase & ring progress
+    // Ensure cycleDay continues incrementing past predictedCycleLength during late/extended cycles
+    if (currentCycleDay > predictedCycleLength) {
+      for (let offset = predictedCycleLength; offset < currentCycleDay; offset++) {
+        const iso = addDaysISO(anchorEpisode.startDate, offset);
+        const m = ensureDateMeta(iso);
+        if (m.cycleDay === null || iso <= referenceDate) {
+          m.cycleDay = offset + 1;
+        }
+      }
+    }
+
     const todayMeta = dateMeta[referenceDate];
     if (isInActivePeriod) {
       currentPhaseKey = 'menstrual';
@@ -514,13 +1004,22 @@ export function computePredictions({
     episodes,
     completedCycles,
     validCycles,
-    lastEpisode,
+    lastEpisode: anchorEpisode,
+    rawLastEpisode,
+    contraceptiveMeta,
+    backtest,
+    symptomPatterns,
     stats: {
       avgCycleLength: predictedCycleLength,
-      weightedAvgRaw: Number(weightedAvgRaw.toFixed(2)),
+      ewmaRaw: Number(ewmaRaw.toFixed(2)),
+      weightedAvgRaw: Number(ewmaRaw.toFixed(2)),
       overallMedian,
       avgPeriodDuration,
       sigma: Number(sigma.toFixed(2)),
+      recentSigma: Number(bandStats.recentSigma.toFixed(2)),
+      recentMarginDays: bandStats.recentMarginDays,
+      p10CycleDays: bandStats.p10CycleDays,
+      p90CycleDays: bandStats.p90CycleDays,
       marginDays,
       isIrregularMode,
       shortestValidCycle,
@@ -528,10 +1027,11 @@ export function computePredictions({
       totalEpisodes: episodes.length,
       validCyclesCount: validCycles.length,
       alteredCyclesCount,
+      withdrawalEpisodesCount: withdrawalEpisodeCount,
       loggedEmergencyPillCount: loggedEmergencyPillDates.length,
       pillOverridesCount: pillAssociatedOverrides.length,
       totalPillEventsCount: Math.max(
-        loggedEmergencyPillDates.length,
+        loggedEmergencyPillDates.length + withdrawalEpisodeCount,
         pillAssociatedOverrides.length
       ),
     },
@@ -542,6 +1042,10 @@ export function computePredictions({
       ongoingProjectedDates,
       currentCycleDay,
       predictedStart,
+      recentWindowStart,
+      recentWindowEnd,
+      extendedRangeStart,
+      extendedRangeEnd,
       probableRangeStart,
       probableRangeEnd,
       ovulationDate,
@@ -551,6 +1055,7 @@ export function computePredictions({
       delayDays,
       delayStatus,
       currentCycleHasEmergencyPill,
+      currentCycleHasWithdrawal,
       currentCycleIsAltered,
       phaseKey: currentPhaseKey,
       phaseLabel: PHASE_META[currentPhaseKey]?.label || 'Ciclo activo',

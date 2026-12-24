@@ -243,6 +243,18 @@
   box-shadow: 0 0 0 2px var(--accent-amber), 0 3px 12px rgba(245, 158, 11, 0.24);
 }
 
+.day-circle.is-period-withdrawal {
+  background: var(--accent-withdrawal-grad);
+  color: #FFFFFF;
+  box-shadow: 0 0 0 1.5px rgba(252, 211, 77, 0.72), 0 3px 12px rgba(245, 158, 11, 0.28);
+}
+
+.day-circle.is-spotting {
+  border-color: rgba(255, 138, 168, 0.36);
+  background: rgba(255, 77, 121, 0.07);
+  color: #FFB3C6;
+}
+
 .day-circle.is-predicted-period {
   border-style: dashed;
   border-color: var(--accent-period);
@@ -301,6 +313,18 @@
 
 .marker-dot.is-note {
   background: var(--accent-silver);
+}
+
+.marker-dot.is-spotting {
+  width: 6px;
+  height: 6px;
+  background: transparent;
+  border: 1.5px solid var(--raw-coral-300);
+}
+
+.marker-dot.is-health {
+  background: var(--accent-health);
+  box-shadow: 0 0 6px rgba(167, 139, 250, 0.55);
 }
 
 /* Emergency Pill Amber Banner */
@@ -477,6 +501,71 @@
   line-height: 1.35;
 }
 
+.hero-subrange-text {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  line-height: 1.3;
+}
+
+.iud-adapt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 11px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  background: rgba(45, 212, 191, 0.11);
+  border: 1px solid rgba(45, 212, 191, 0.28);
+  color: var(--raw-teal-300);
+}
+
+/* 1-Tap "Me llego hoy (Dia 1)" Quick Action Pill */
+.day1-quick-btn {
+  width: 100%;
+  min-height: 46px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(135deg, rgba(255, 77, 121, 0.18) 0%, rgba(255, 45, 107, 0.10) 100%);
+  border: 1px solid var(--accent-period-border);
+  color: #FFE0E9;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
+}
+
+.day1-quick-btn:active {
+  transform: scale(0.97);
+}
+
+.day1-quick-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.day1-quick-left .icon {
+  color: var(--accent-period);
+}
+
+.day1-quick-badge {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--raw-coral-300);
+  background: rgba(255, 77, 121, 0.16);
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+}
+
 /* 4 Circular Quick Actions */
 .quick-actions {
   display: grid;
@@ -530,6 +619,12 @@
   border-color: var(--accent-amber-border);
   background: var(--accent-amber-soft);
   color: var(--raw-amber-300);
+}
+
+.quick-action-btn.is-health-marker .quick-action-circle {
+  border-color: var(--accent-health-border);
+  background: var(--accent-health-soft);
+  color: var(--accent-health-text);
 }
 
 .quick-action-label {
@@ -619,6 +714,12 @@
   background: var(--accent-fertile-soft);
   border-color: var(--accent-fertile-border);
   color: var(--raw-teal-300);
+}
+
+.status-tag.tone-health {
+  background: var(--accent-health-soft);
+  border-color: var(--accent-health-border);
+  color: var(--accent-health-text);
 }
 
 .today-note-preview {
@@ -814,6 +915,19 @@
 
 .legend-swatch.is-pill {
   background: var(--accent-amber);
+}
+
+.legend-swatch.is-spotting {
+  background: transparent;
+  border: 1.5px solid var(--raw-coral-300);
+}
+
+.legend-swatch.is-withdrawal {
+  background: var(--accent-withdrawal-grad);
+}
+
+.legend-swatch.is-health {
+  background: var(--accent-health);
 }
 
 /* Continuous Month Scroll */
@@ -1040,6 +1154,16 @@
   box-shadow: 0 0 0 1px var(--accent-amber);
 }
 
+.mini-day.is-period-withdrawal {
+  background: var(--accent-withdrawal-grad);
+  color: #FFFFFF;
+}
+
+.mini-day.is-spotting {
+  box-shadow: inset 0 0 0 1.2px var(--raw-coral-300);
+  color: #FFB3C6;
+}
+
 .mini-day.is-predicted {
   border: 1px dashed var(--accent-period);
   color: #FF8AA8;
@@ -1195,6 +1319,148 @@
 .chart-bar-btn:focus-visible rect {
   stroke: #FFFFFF;
   stroke-width: 2;
+}
+
+/* Engine Accuracy & Personal Symptom Pattern Cards (Insights) */
+.insight-feature-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  padding: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.insight-feature-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.insight-feature-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.insight-feature-title .icon {
+  color: var(--raw-coral-300);
+}
+
+.insight-feature-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.accuracy-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.accuracy-metric-box {
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.accuracy-metric-val {
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+}
+
+.accuracy-metric-val.is-accent {
+  color: var(--raw-teal-300);
+}
+
+.accuracy-metric-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  line-height: 1.25;
+}
+
+.accuracy-metric-sub {
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+}
+
+.patterns-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pattern-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-hairline);
+}
+
+.pattern-row-text {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.pattern-row-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-period-soft);
+  color: #FFD1DF;
+}
+
+/* Copper IUD Informational Adaptation Card (Profile) */
+.iud-info-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(45, 212, 191, 0.09);
+  border: 1px solid rgba(45, 212, 191, 0.28);
+}
+
+.iud-info-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--raw-teal-300);
+}
+
+.iud-info-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.42;
 }
 
 /* Cycle History List */
@@ -1509,6 +1775,86 @@
   display: flex;
   align-items: center;
   gap: 7px;
+}
+
+.sheet-section-hint {
+  margin: -4px 0 0;
+  font-size: 12px;
+  color: var(--text-tertiary);
+  line-height: 1.38;
+}
+
+/* 3-Way Segmented Bleeding Selector in Day Sheet */
+.bleed-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.bleed-seg-btn {
+  min-height: var(--touch-target);
+  padding: 0 8px;
+  border-radius: var(--radius-sm);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  transition: transform var(--dur-press) var(--ease-out),
+              background-color var(--dur-fast) var(--ease-out),
+              color var(--dur-fast) var(--ease-out),
+              border-color var(--dur-fast) var(--ease-out);
+  border: 1px solid transparent;
+}
+
+.bleed-seg-btn:active {
+  transform: scale(0.96);
+}
+
+.bleed-seg-btn[aria-pressed="true"] {
+  background: var(--bg-surface-pressed);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+.bleed-seg-btn[data-bleed-mode="spotting"][aria-pressed="true"] {
+  background: rgba(255, 77, 121, 0.13);
+  border-color: rgba(255, 138, 168, 0.38);
+  color: #FFD1DF;
+}
+
+.bleed-seg-btn[data-bleed-mode="period"][aria-pressed="true"] {
+  background: var(--accent-period-soft);
+  border-color: var(--accent-period-border);
+  color: #FFD1DF;
+}
+
+.flow-subpanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-hairline);
+}
+
+.flow-subpanel[hidden] {
+  display: none;
+}
+
+.flow-subpanel-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.period-quick-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .pill-toggle-card {

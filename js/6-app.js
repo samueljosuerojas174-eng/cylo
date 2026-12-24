@@ -1,5 +1,7 @@
 /* ============================================================================
    Cylo Application Bootstrap, Router, Today View, Analytics Charts & Profile
+   v2.0: 1-Tap "Me llego hoy (Dia 1)", Double-Band EWMA & P10-P90 Ranges,
+   Copper IUD Timeline & SVG Milestone, Live Walk-Forward Accuracy & Patterns
    ============================================================================ */
 
 import {
@@ -8,6 +10,7 @@ import {
   INTIMACY_LABELS,
   SYMPTOM_OPTIONS,
   MOOD_OPTIONS,
+  HEALTH_TAG_OPTIONS,
   CONTRACEPTIVE_OPTIONS,
   SPANISH_WEEKDAYS_SHORT,
   SPANISH_MONTHS_SHORT,
@@ -25,12 +28,30 @@ import {
   iconSvg,
 } from './1-config.js';
 import { store } from './2-store-sync.js';
+import { computeContraceptiveMeta } from './3-prediction.js';
 import { CalendarController } from './4-calendar.js';
 import { SheetController } from './5-ui-sheets.js';
 
 const FLOW_LABEL_MAP = Object.fromEntries(FLOW_OPTIONS.map((o) => [o.id, o.label]));
 const SYMPTOM_LABEL_MAP = Object.fromEntries(SYMPTOM_OPTIONS.map((o) => [o.id, o.label]));
 const MOOD_LABEL_MAP = Object.fromEntries(MOOD_OPTIONS.map((o) => [o.id, o.label]));
+const HEALTH_LABEL_MAP = Object.fromEntries(HEALTH_TAG_OPTIONS.map((o) => [o.id, o.label]));
+
+function getMilestoneChartLabel(method) {
+  switch (method) {
+    case 'copper_iud':
+    case 'iud':
+      return 'Inicio DIU';
+    case 'daily_pill':
+      return 'Inicio pastillas';
+    case 'implant':
+      return 'Inicio implante';
+    case 'injection':
+      return 'Inicio inyección';
+    default:
+      return 'Inicio método';
+  }
+}
 
 class CyloApp {
   constructor() {
@@ -157,7 +178,6 @@ class CyloApp {
 
     document.body.dataset.phase = store.predictions.current.phaseKey || 'follicular';
 
-    // Re-render active view cleanly (and keep calendar fresh when open)
     if (this.activeTab === 'today') this.renderToday();
     else if (this.activeTab === 'calendar') this.calendar.render();
     else if (this.activeTab === 'insights') this.renderInsights();
@@ -250,14 +270,24 @@ class CyloApp {
      -------------------------------------------------------------------------- */
 
   bindTodayEvents() {
-    this.panels.today.addEventListener('click', (e) => {
+    this.panels.today.addEventListener('click', async (e) => {
       if (e.target.closest('[data-action="open-calendar-today"]')) {
         this.switchTab('calendar', { jumpToday: true });
         return;
       }
 
+      if (e.target.closest('[data-action="mark-period-today"]')) {
+        if (navigator.vibrate) navigator.vibrate(12);
+        await store.markPeriodDayOne(getTodayISO());
+        this.showToast('Día 1 registrado · Periodo proyectado automáticamente', 'sync');
+        return;
+      }
+
       if (e.target.closest('[data-action="quick-edit-period"]')) {
-        this.switchTab('calendar', { editPeriod: true, jumpToday: true });
+        this.sheet.openPeriodQuickSheet({
+          onOpenCalendarEdit: () =>
+            this.switchTab('calendar', { editPeriod: true, jumpToday: true }),
+        });
         return;
       }
 
@@ -355,7 +385,7 @@ class CyloApp {
   renderToday() {
     const todayIso = getTodayISO();
     const pred = store.predictions;
-    const { current, stats, dateMeta } = pred;
+    const { current, stats, dateMeta, contraceptiveMeta } = pred;
     const todayLog = store.dailyLogsMap[todayIso] || null;
     const syncMeta = this.getSyncBadgeMeta();
 
@@ -369,12 +399,25 @@ class CyloApp {
       const log = store.dailyLogsMap[iso];
       const isToday = iso === todayIso;
 
+      const isSpotting = Boolean(
+        meta?.isSpotting ||
+          log?.bleeding_type === 'spotting' ||
+          (!log?.bleeding_type && log?.flow_level === 'spotting')
+      );
+      const isTruePeriod = Boolean(!isSpotting && (meta?.isPeriod || log?.is_period));
+      const isWithdrawal = Boolean(
+        isTruePeriod && (meta?.isWithdrawal || log?.bleeding_type === 'withdrawal')
+      );
+
       const circleCls = ['day-circle', 'tabular'];
-      if (meta?.isPeriod || log?.is_period) {
+      if (isTruePeriod) {
         circleCls.push('is-period');
-        if (meta?.isAlteredEpisode) circleCls.push('is-period-altered');
+        if (isWithdrawal) circleCls.push('is-period-withdrawal');
+        else if (meta?.isAlteredEpisode) circleCls.push('is-period-altered');
       } else if (meta?.isPredictedPeriod) {
         circleCls.push('is-predicted-period');
+      } else if (isSpotting) {
+        circleCls.push('is-spotting');
       } else if (meta?.isOvulation) {
         circleCls.push('is-ovulation');
       } else if (meta?.isFertile) {
@@ -383,11 +426,20 @@ class CyloApp {
       if (isToday) circleCls.push('is-today');
 
       const markers = [];
+      if (isSpotting) {
+        markers.push('<span class="marker-dot is-spotting"></span>');
+      }
       if (log?.intimacy_type) {
         markers.push(`<span class="marker-heart">${iconSvg('heart-filled', 9)}</span>`);
       }
       if (log?.emergency_pill) {
         markers.push('<span class="marker-dot is-pill"></span>');
+      }
+      if (
+        (log?.health_tags && log.health_tags.length) ||
+        (log?.medication_notes && log.medication_notes.trim())
+      ) {
+        markers.push('<span class="marker-dot is-health"></span>');
       }
       if (
         (log?.symptoms && log.symptoms.length) ||
@@ -408,18 +460,21 @@ class CyloApp {
       `;
     }).join('');
 
-    // Hero Ring calculation & uncluttered 3-line interior states
+    // Hero Ring calculation & strictly uncluttered 3-line interior
     const radius = 116;
     const circumference = 2 * Math.PI * radius;
     const progress = clamp(current.ringProgress || 0.14, 0.08, 1);
     const dashOffset = circumference * (1 - progress);
-    // Bead position in rotated (-90deg) SVG coordinate space
     const angleRad = progress * Math.PI * 2;
     const beadX = 134 + radius * Math.cos(angleRad);
     const beadY = 134 + radius * Math.sin(angleRad);
 
     let ringTone = current.phaseTone;
-    if (current.delayStatus === 'outside_pattern' || current.currentCycleHasEmergencyPill) {
+    if (
+      current.delayStatus === 'outside_pattern' ||
+      current.currentCycleHasEmergencyPill ||
+      current.currentCycleHasWithdrawal
+    ) {
       ringTone = 'amber';
     }
 
@@ -438,13 +493,14 @@ class CyloApp {
     let heroDateLine = '';
     let heroPhaseLabel = pred.lastEpisode ? current.phaseLabel : 'Sin registros';
     let heroContextText = '';
+    let heroSubRangeText = '';
 
     if (!pred.lastEpisode) {
       heroEyebrow = 'Ciclo';
       heroValue = 'Empieza hoy';
       heroCompact = true;
-      heroDateLine = 'Toca editar periodo';
-      heroContextText = 'Registra tu último periodo para calibrar fechas';
+      heroDateLine = 'Marca tu Día 1 abajo';
+      heroContextText = 'Registra el inicio de tu periodo para calibrar predicciones';
     } else if (current.isInActivePeriod) {
       heroEyebrow = 'Periodo';
       heroValue = `Día ${current.activePeriodDay}`;
@@ -461,49 +517,93 @@ class CyloApp {
         heroContextText = current.activePeriodConfirmed
           ? nextLabel
           : `Estimado · ${nextLabel}`;
+        heroSubRangeText = `Tendencia: ${formatSpanishRange(current.recentWindowStart, current.recentWindowEnd)} · P10–P90: ${formatSpanishRange(current.extendedRangeStart, current.extendedRangeEnd)}`;
       } else {
         heroContextText = `Duración habitual: ${stats.avgPeriodDuration} días`;
       }
-    } else if (current.delayStatus === 'within_variation') {
-      heroEyebrow = 'Retraso';
+    } else if (current.delayStatus === 'within_recent_trend') {
+      heroEyebrow = 'Tendencia';
       heroValue = `+${current.delayDays} ${current.delayDays === 1 ? 'día' : 'días'}`;
-      heroDateLine = `Previsto ${formatSpanishShortDate(current.predictedStart)}`;
-      heroContextText = `Dentro de tu variación (${formatSpanishRange(current.probableRangeStart, current.probableRangeEnd)})`;
+      heroDateLine = `Central ${formatSpanishShortDate(current.predictedStart)}`;
+      heroContextText = `Dentro de tendencia reciente (${formatSpanishRange(current.recentWindowStart, current.recentWindowEnd)})`;
+      heroSubRangeText = `Rango extendido P10–P90 hasta ${formatSpanishShortDate(current.extendedRangeEnd)}`;
+    } else if (current.delayStatus === 'within_extended_range') {
+      heroEyebrow = 'Variación';
+      heroValue = `+${current.delayDays} ${current.delayDays === 1 ? 'día' : 'días'}`;
+      heroDateLine = `Central ${formatSpanishShortDate(current.predictedStart)}`;
+      heroContextText = `Dentro de rango extendido P10–P90 (${formatSpanishRange(current.extendedRangeStart, current.extendedRangeEnd)})`;
     } else if (current.delayStatus === 'outside_pattern') {
       heroEyebrow = 'Retraso';
       heroValue = `+${current.delayDays} ${current.delayDays === 1 ? 'día' : 'días'}`;
       heroDateLine = `Previsto ${formatSpanishShortDate(current.predictedStart)}`;
-      heroContextText = `Fuera de patrón (rango hasta ${formatSpanishShortDate(current.probableRangeEnd)})`;
+      heroContextText = `Retraso fuera de patrón (> P90 · ${formatSpanishShortDate(current.extendedRangeEnd)})`;
     } else if (current.daysUntilNext === 0) {
       heroEyebrow = 'Próximo periodo';
       heroValue = 'Hoy';
       heroDateLine = `Aprox. ${formatSpanishShortDate(current.predictedStart)}`;
-      heroContextText = `Rango probable: ${formatSpanishRange(current.probableRangeStart, current.probableRangeEnd)}`;
+      heroContextText = `Tendencia reciente: ${formatSpanishRange(current.recentWindowStart, current.recentWindowEnd)}`;
+      heroSubRangeText = `Rango P10–P90: ${formatSpanishRange(current.extendedRangeStart, current.extendedRangeEnd)}`;
     } else {
       heroEyebrow = 'Próximo periodo';
       heroValue = `En ${current.daysUntilNext} ${current.daysUntilNext === 1 ? 'día' : 'días'}`;
       heroDateLine = `Aprox. ${formatSpanishShortDate(current.predictedStart)}`;
-      heroContextText = `Rango probable: ${formatSpanishRange(current.probableRangeStart, current.probableRangeEnd)}`;
+      heroContextText = `Tendencia reciente: ${formatSpanishRange(current.recentWindowStart, current.recentWindowEnd)}`;
+      heroSubRangeText = `Rango P10–P90: ${formatSpanishRange(current.extendedRangeStart, current.extendedRangeEnd)}`;
     }
 
     // Build Today's Activity Summary Pills
     const todayTags = [];
-    if (todayLog?.is_period) {
+    const todayIsSpotting = Boolean(
+      todayLog?.bleeding_type === 'spotting' ||
+        (!todayLog?.bleeding_type && todayLog?.flow_level === 'spotting')
+    );
+    const todayIsWithdrawal = Boolean(todayLog?.bleeding_type === 'withdrawal');
+    const todayIsTruePeriod = Boolean(todayLog?.is_period && !todayIsSpotting);
+
+    if (todayIsWithdrawal) {
       const flowTxt = FLOW_LABEL_MAP[todayLog.flow_level] || 'Medio';
-      todayTags.push(`<span class="status-tag tone-period">${iconSvg('droplet-filled', 13)}Flujo: ${escapeHTML(flowTxt)}</span>`);
+      todayTags.push(
+        `<span class="status-tag tone-amber">${iconSvg('droplet-filled', 13)}Sangrado retirada (${escapeHTML(flowTxt)})</span>`
+      );
+    } else if (todayIsTruePeriod) {
+      const flowTxt = FLOW_LABEL_MAP[todayLog.flow_level] || 'Medio';
+      todayTags.push(
+        `<span class="status-tag tone-period">${iconSvg('droplet-filled', 13)}Periodo: ${escapeHTML(flowTxt)}</span>`
+      );
+    } else if (todayIsSpotting) {
+      todayTags.push(
+        `<span class="status-tag tone-period">${iconSvg('droplet', 13)}Manchado (no inicia ciclo)</span>`
+      );
     }
+
     if (todayLog?.intimacy_type) {
       const intTxt = INTIMACY_LABELS[todayLog.intimacy_type] || 'Registrado';
-      todayTags.push(`<span class="status-tag tone-period">${iconSvg('heart-filled', 13)}Relaciones: ${escapeHTML(intTxt)}</span>`);
+      todayTags.push(
+        `<span class="status-tag tone-period">${iconSvg('heart-filled', 13)}Relaciones: ${escapeHTML(intTxt)}</span>`
+      );
     }
     if (todayLog?.emergency_pill) {
-      todayTags.push(`<span class="status-tag tone-amber">${iconSvg('pill', 13)}Pastilla de emergencia</span>`);
+      todayTags.push(
+        `<span class="status-tag tone-amber">${iconSvg('pill', 13)}Pastilla de emergencia</span>`
+      );
+    }
+    for (const h of todayLog?.health_tags || []) {
+      todayTags.push(
+        `<span class="status-tag tone-health">${iconSvg('medical', 12)}${escapeHTML(HEALTH_LABEL_MAP[h] || h)}</span>`
+      );
+    }
+    if (todayLog?.medication_notes && todayLog.medication_notes.trim()) {
+      todayTags.push(
+        `<span class="status-tag tone-health">${iconSvg('pill', 12)}${escapeHTML(todayLog.medication_notes.trim())}</span>`
+      );
     }
     for (const s of todayLog?.symptoms || []) {
       todayTags.push(`<span class="status-tag">${escapeHTML(SYMPTOM_LABEL_MAP[s] || s)}</span>`);
     }
     for (const m of todayLog?.moods || []) {
-      todayTags.push(`<span class="status-tag tone-fertile">${escapeHTML(MOOD_LABEL_MAP[m] || m)}</span>`);
+      todayTags.push(
+        `<span class="status-tag tone-fertile">${escapeHTML(MOOD_LABEL_MAP[m] || m)}</span>`
+      );
     }
     if (todayLog?.weight_kg) {
       todayTags.push(`<span class="status-tag tabular">${escapeHTML(todayLog.weight_kg)} kg</span>`);
@@ -521,7 +621,15 @@ class CyloApp {
         (todayLog?.moods && todayLog.moods.length)
     );
     const hasTodayIntimacy = Boolean(todayLog?.intimacy_type);
-    const hasTodayPillOrNote = Boolean(todayLog?.emergency_pill || (todayLog?.notes && todayLog.notes.trim()));
+    const hasTodayHealth = Boolean(
+      (todayLog?.health_tags && todayLog.health_tags.length) ||
+        (todayLog?.medication_notes && todayLog.medication_notes.trim())
+    );
+    const hasTodayPillOrNote = Boolean(
+      todayLog?.emergency_pill || (todayLog?.notes && todayLog.notes.trim())
+    );
+
+    const showOneTapDay1Btn = !todayIsTruePeriod && !current.isInActivePeriod;
 
     this.panels.today.innerHTML = `
       <header class="top-bar">
@@ -544,10 +652,14 @@ class CyloApp {
         </section>
 
         ${
-          current.currentCycleHasEmergencyPill
+          current.currentCycleHasEmergencyPill || current.currentCycleHasWithdrawal
             ? `<div class="notice-banner" role="status">
                  ${iconSvg('alert', 18)}
-                 <span>Pastilla de emergencia registrada en este ciclo: la ovulación y el próximo periodo pueden adelantarse o retrasarse respecto a lo estimado.</span>
+                 <span>${
+                   current.currentCycleHasEmergencyPill
+                     ? 'Pastilla de emergencia registrada en este ciclo: la ovulación y el próximo periodo pueden variar respecto a lo estimado.'
+                     : 'Sangrado por pastilla o retirada registrado: tu ancla de ciclo normal y tus promedios se mantienen protegidos.'
+                 }</span>
                </div>`
             : ''
         }
@@ -594,8 +706,26 @@ class CyloApp {
           <div class="hero-context">
             <span class="phase-pill" data-tone="${ringTone}">${escapeHTML(heroPhaseLabel)}</span>
             ${heroContextText ? `<p class="hero-context-text tabular">${escapeHTML(heroContextText)}</p>` : ''}
+            ${heroSubRangeText ? `<p class="hero-subrange-text tabular">${escapeHTML(heroSubRangeText)}</p>` : ''}
+            ${
+              contraceptiveMeta.isInAdaptation
+                ? `<span class="iud-adapt-pill tabular">${escapeHTML(contraceptiveMeta.pillLabel)}</span>`
+                : ''
+            }
           </div>
         </section>
+
+        ${
+          showOneTapDay1Btn
+            ? `<button type="button" class="day1-quick-btn" data-action="mark-period-today">
+                 <span class="day1-quick-left">
+                   ${iconSvg('droplet-filled', 17)}
+                   <span>Me llegó hoy (Día 1)</span>
+                 </span>
+                 <span class="day1-quick-badge">1 toque</span>
+               </button>`
+            : ''
+        }
 
         <section class="quick-actions" aria-label="Acciones rápidas">
           <button type="button" class="quick-action-btn is-primary" data-action="quick-edit-period">
@@ -613,9 +743,11 @@ class CyloApp {
             <span class="quick-action-label">Relaciones</span>
           </button>
 
-          <button type="button" class="quick-action-btn${hasTodayPillOrNote ? ' is-amber-marker' : ''}" data-quick-sheet="pill">
-            <span class="quick-action-circle">${iconSvg('pill', 22)}</span>
-            <span class="quick-action-label">Pastilla / Nota</span>
+          <button type="button" class="quick-action-btn${
+            hasTodayHealth ? ' is-health-marker' : hasTodayPillOrNote ? ' is-amber-marker' : ''
+          }" data-quick-sheet="health">
+            <span class="quick-action-circle">${iconSvg('medical', 21)}</span>
+            <span class="quick-action-label">Salud / Nota</span>
           </button>
         </section>
 
@@ -650,7 +782,7 @@ class CyloApp {
         ${
           stats.isIrregularMode
             ? `<p class="medical-footnote">
-                 Modo de ciclo irregular activo (±${stats.marginDays} días · ventana fértil ampliada). El seguimiento en Cylo es informativo y no constituye un método anticonceptivo.
+                 Modo de ciclo irregular activo (P10–P90: ${stats.p10CycleDays}–${stats.p90CycleDays} días · ventana fértil ampliada). El seguimiento en Cylo es informativo y no constituye un método anticonceptivo.
                </p>`
             : `<p class="medical-footnote">
                  El seguimiento del ciclo en Cylo es únicamente informativo y no sustituye un método anticonceptivo ni asesoría médica.
@@ -661,7 +793,7 @@ class CyloApp {
   }
 
   /* --------------------------------------------------------------------------
-     TAB 3: ANÁLISIS (INSIGHTS CHART, KPI CARDS & CYCLE HISTORY)
+     TAB 3: ANÁLISIS (INSIGHTS CHART, ENGINE ACCURACY, PATTERNS & HISTORY)
      -------------------------------------------------------------------------- */
 
   bindInsightsEvents() {
@@ -700,9 +832,10 @@ class CyloApp {
         ? this.selectedChartIndex
         : cycles.length - 1;
     const c = cycles[idx];
+    const periodNote = c.isSingleDayStart ? 'Día 1 marcado' : `${c.periodDuration}d periodo`;
 
     readout.innerHTML = `
-      <span class="tabular"><strong>${formatSpanishRange(c.startDate, c.endDate)}</strong> · ${c.cycleLength} días (${c.periodDuration}d periodo)</span>
+      <span class="tabular"><strong>${formatSpanishRange(c.startDate, c.endDate)}</strong> · ${c.cycleLength} días (${periodNote})</span>
       <span style="color:${c.isAltered ? 'var(--raw-amber-300)' : 'var(--raw-coral-300)'};font-weight:600;">
         ${c.isAltered ? 'Alterado' : 'Válido'}
       </span>
@@ -714,34 +847,41 @@ class CyloApp {
     const prevScrollLeft = preserveChartScroll && prevScroller ? prevScroller.scrollLeft : null;
 
     const pred = store.predictions;
-    const { stats, completedCycles, lastEpisode, current } = pred;
+    const { stats, completedCycles, lastEpisode, current, backtest, symptomPatterns, contraceptiveMeta } = pred;
 
-    const chartHtml = this.buildCycleChartSvg(completedCycles, stats.avgCycleLength);
+    const chartHtml = this.buildCycleChartSvg(completedCycles, stats.avgCycleLength, contraceptiveMeta);
 
     // Reverse chronological history including ongoing active cycle at top
     const historyItems = [];
     if (lastEpisode) {
       const ongoingOverride = store.cycleOverridesMap[lastEpisode.startDate];
       const ongoingAltered = Boolean(current.currentCycleIsAltered);
+      const ongoingPeriodText =
+        lastEpisode.durationDays === 1
+          ? 'Día 1 registrado · En curso'
+          : `${lastEpisode.durationDays}d de periodo registrado · En curso`;
       historyItems.push(`
         <article class="cycle-row-card${ongoingAltered ? ' is-altered' : ''}">
           <div class="cycle-row-top">
             <div>
               <div class="cycle-row-dates tabular">${formatSpanishShortDate(lastEpisode.startDate)} – Actual</div>
-              <div class="cycle-row-meta tabular">${lastEpisode.durationDays}d de periodo registrado · En curso</div>
+              <div class="cycle-row-meta tabular">${ongoingPeriodText}</div>
             </div>
             <div class="cycle-row-length tabular">Día ${current.currentCycleDay}</div>
           </div>
           <div class="cycle-bar-track" aria-hidden="true">
-            <div class="cycle-bar-bleed" style="width:${clamp((lastEpisode.durationDays / stats.avgCycleLength) * 100, 8, 100)}%;"></div>
+            <div class="cycle-bar-bleed" style="width:${clamp((Math.max(lastEpisode.durationDays, stats.avgPeriodDuration) / stats.avgCycleLength) * 100, 8, 100)}%;"></div>
           </div>
           <div class="cycle-row-bottom">
             ${
               ongoingAltered
                 ? `<span class="cycle-reason-badge">${iconSvg('alert', 13)}<span>${escapeHTML(
-                    ongoingOverride?.alteration_reason || 'Pastilla de emergencia en ciclo actual'
+                    ongoingOverride?.alteration_reason ||
+                      (current.currentCycleHasWithdrawal
+                        ? 'Sangrado por pastilla / retirada en ciclo actual'
+                        : 'Pastilla de emergencia en ciclo actual')
                   )}</span></span>`
-                : `<span class="cycle-row-meta">Ciclo activo · Previsto ${stats.avgCycleLength} días</span>`
+                : `<span class="cycle-row-meta tabular">Ciclo activo · Pronóstico EWMA ${stats.avgCycleLength} días</span>`
             }
             <button type="button" class="cycle-alter-toggle" data-toggle-altered="${lastEpisode.startDate}"
               aria-pressed="${Boolean(ongoingOverride?.is_altered)}">
@@ -755,12 +895,15 @@ class CyloApp {
     const reversedCompleted = [...completedCycles].reverse();
     for (const c of reversedCompleted) {
       const bleedPct = clamp((c.periodDuration / Math.max(c.cycleLength, 1)) * 100, 8, 100);
+      const periodMeta = c.isSingleDayStart
+        ? 'Solo Día 1 marcado'
+        : `${c.periodDuration} días de periodo`;
       historyItems.push(`
         <article class="cycle-row-card${c.isAltered ? ' is-altered' : ''}">
           <div class="cycle-row-top">
             <div>
               <div class="cycle-row-dates tabular">${formatSpanishRange(c.startDate, c.endDate)}</div>
-              <div class="cycle-row-meta tabular">${c.periodDuration} días de periodo · Inicio ${formatSpanishDayHeader(c.startDate)}</div>
+              <div class="cycle-row-meta tabular">${periodMeta} · Inicio ${formatSpanishDayHeader(c.startDate)}</div>
             </div>
             <div class="cycle-row-length tabular">${c.cycleLength} días</div>
           </div>
@@ -784,9 +927,65 @@ class CyloApp {
 
     const pillKpiValue = stats.totalPillEventsCount;
     const pillKpiSub =
-      stats.loggedEmergencyPillCount > 0
-        ? `${stats.loggedEmergencyPillCount} días · ${stats.alteredCyclesCount} ciclos excluidos`
+      stats.loggedEmergencyPillCount > 0 || stats.withdrawalEpisodesCount > 0
+        ? `${stats.alteredCyclesCount} ciclos excluidos`
         : `${stats.pillOverridesCount} sangrados · ${stats.alteredCyclesCount} excluidos`;
+
+    const accuracyCardHtml = `
+      <section class="insight-feature-card" aria-label="Precisión real del motor">
+        <div class="insight-feature-head">
+          <h2 class="insight-feature-title">${iconSvg('target', 17)}<span>Precisión real del motor</span></h2>
+          <span class="insight-feature-pill tabular">${
+            backtest.hasEnoughData ? `EWMA · ${backtest.evaluatedCount} pruebas` : 'EWMA α=0.38'
+          }</span>
+        </div>
+        ${
+          backtest.hasEnoughData
+            ? `<div class="accuracy-metrics-grid">
+                 <div class="accuracy-metric-box">
+                   <span class="accuracy-metric-val tabular">±${backtest.maeLast6} d</span>
+                   <span class="accuracy-metric-label">Error medio (últimos 6)</span>
+                   <span class="accuracy-metric-sub tabular">Global: ±${backtest.maeOverall} d</span>
+                 </div>
+                 <div class="accuracy-metric-box">
+                   <span class="accuracy-metric-val is-accent tabular">${backtest.within3DaysPct}%</span>
+                   <span class="accuracy-metric-label">Aciertos ±3 días</span>
+                   <span class="accuracy-metric-sub tabular">Últ. 6: ${backtest.within3DaysLast6Pct}%</span>
+                 </div>
+                 <div class="accuracy-metric-box">
+                   <span class="accuracy-metric-val is-accent tabular">${backtest.rangeCoveragePct}%</span>
+                   <span class="accuracy-metric-label">Cobertura del rango</span>
+                   <span class="accuracy-metric-sub tabular">Banda P10–P90</span>
+                 </div>
+               </div>`
+            : `<p class="today-empty">Se activará automáticamente al completar 4 ciclos válidos para evaluar el margen real paso a paso sin sesgo.</p>`
+        }
+      </section>
+    `;
+
+    const patternsCardHtml = `
+      <section class="insight-feature-card" aria-label="Patrones personales de síntomas">
+        <div class="insight-feature-head">
+          <h2 class="insight-feature-title">${iconSvg('sparkles', 17)}<span>Patrones personales</span></h2>
+          <span class="insight-feature-pill">Previo al Día 1</span>
+        </div>
+        ${
+          symptomPatterns.length > 0
+            ? `<div class="patterns-list">
+                 ${symptomPatterns
+                   .map(
+                     (p) => `
+                   <div class="pattern-row">
+                     <span class="pattern-row-text">${escapeHTML(p.summary)}</span>
+                     <span class="pattern-row-badge tabular">${p.cyclesCount} ciclos</span>
+                   </div>`
+                   )
+                   .join('')}
+               </div>`
+            : `<p class="today-empty">Registra síntomas o estado de ánimo en los días previos a tu periodo. Al repetirse en 2 o más ciclos, Cylo mostrará aquí tus señales frecuentes antes del Día 1.</p>`
+        }
+      </section>
+    `;
 
     this.panels.insights.innerHTML = `
       <header class="page-section-head">
@@ -811,29 +1010,33 @@ class CyloApp {
 
         <section class="kpi-grid" aria-label="Indicadores clave del ciclo">
           <div class="kpi-card">
-            <span class="kpi-label">Ciclo promedio</span>
+            <span class="kpi-label">Pronóstico central</span>
             <span class="kpi-value tone-period tabular">${stats.avgCycleLength} días</span>
-            <span class="kpi-sub">${store.profile.auto_calculate ? `Ponderado (${stats.weightedAvgRaw}d)` : 'Valor manual'}</span>
+            <span class="kpi-sub tabular">${store.profile.auto_calculate ? `EWMA (${stats.ewmaRaw}d)` : 'Valor manual'}</span>
           </div>
 
           <div class="kpi-card">
             <span class="kpi-label">Duración periodo</span>
             <span class="kpi-value tabular">${stats.avgPeriodDuration} días</span>
-            <span class="kpi-sub">Últimos 8 episodios</span>
+            <span class="kpi-sub">Protegido (excluye 1d)</span>
           </div>
 
           <div class="kpi-card">
-            <span class="kpi-label">Variabilidad</span>
-            <span class="kpi-value tabular">±${stats.marginDays} días</span>
-            <span class="kpi-sub">${stats.isIrregularMode ? 'Ciclo irregular (σ ' + stats.sigma + ')' : 'Patrón estable (σ ' + stats.sigma + ')'}</span>
+            <span class="kpi-label">Doble banda</span>
+            <span class="kpi-value tabular">±${stats.recentMarginDays} días</span>
+            <span class="kpi-sub tabular">P10–P90: ${stats.p10CycleDays}–${stats.p90CycleDays}d</span>
           </div>
 
           <div class="kpi-card">
-            <span class="kpi-label">Pastillas registradas</span>
+            <span class="kpi-label">Eventos alterados</span>
             <span class="kpi-value tone-amber tabular">${pillKpiValue}</span>
             <span class="kpi-sub">${pillKpiSub}</span>
           </div>
         </section>
+
+        ${accuracyCardHtml}
+
+        ${patternsCardHtml}
 
         <h2 class="section-subhead">
           <span>Historial de ciclos</span>
@@ -845,14 +1048,13 @@ class CyloApp {
         </section>
 
         <p class="medical-footnote">
-          Los ciclos alterados por pastilla de emergencia o menores a 21 días se excluyen automáticamente del promedio para proteger la precisión de tus predicciones.
+          Los ciclos alterados por pastilla, sangrado de retirada o fuera de 21–60 días se excluyen automáticamente del cálculo basal. El seguimiento del calendario es informativo y no es un método anticonceptivo.
         </p>
       </div>
     `;
 
     this.updateChartReadout();
 
-    // Auto-scroll bar chart to latest cycles on the right (or preserve scroll when tapping a bar)
     requestAnimationFrame(() => {
       const scroller = this.panels.insights.querySelector('#insightsChartScroll');
       if (!scroller) return;
@@ -860,7 +1062,7 @@ class CyloApp {
     });
   }
 
-  buildCycleChartSvg(cycles, avgCycleLength) {
+  buildCycleChartSvg(cycles, avgCycleLength, contraceptiveMeta = null) {
     if (!cycles.length) {
       return '<p class="today-empty">Registra al menos 2 periodos para ver la gráfica de duración.</p>';
     }
@@ -870,24 +1072,39 @@ class CyloApp {
         ? this.selectedChartIndex
         : cycles.length - 1;
 
+    const milestoneDate = contraceptiveMeta?.startDate || null;
+    const hasMilestone = Boolean(milestoneDate);
+    let milestoneSplitIdx = -1;
+    if (hasMilestone) {
+      const foundIdx = cycles.findIndex((c) => c.startDate >= milestoneDate);
+      milestoneSplitIdx = foundIdx === -1 ? cycles.length : foundIdx;
+    }
+
     const barPitch = 36;
     const barWidth = 20;
-    const padLeft = 18;
-    const padRight = 56;
-    const padTop = 26;
+    const milestoneExtraGap = hasMilestone ? 16 : 0;
+    const padLeft = hasMilestone && milestoneSplitIdx === 0 ? 32 : 18;
+    const padRight = hasMilestone && milestoneSplitIdx === cycles.length ? 72 : 58;
+    const padTop = hasMilestone ? 42 : 26;
     const padBottom = 32;
     const plotHeight = 132;
     const svgHeight = padTop + plotHeight + padBottom;
-    const svgWidth = Math.max(330, padLeft + cycles.length * barPitch + padRight);
+    const svgWidth = Math.max(
+      330,
+      padLeft + cycles.length * barPitch + milestoneExtraGap + padRight
+    );
 
     const maxLen = Math.max(avgCycleLength + 8, ...cycles.map((c) => c.cycleLength), 45);
     const yFor = (val) => padTop + plotHeight - (val / maxLen) * plotHeight;
     const avgY = Math.round(yFor(avgCycleLength)) + 0.5;
     const baselineY = padTop + plotHeight + 0.5;
 
+    const xForBar = (idx) =>
+      padLeft + idx * barPitch + (hasMilestone && idx >= milestoneSplitIdx ? milestoneExtraGap : 0);
+
     const bars = cycles
       .map((c, idx) => {
-        const x = padLeft + idx * barPitch;
+        const x = xForBar(idx);
         const barH = Math.max(10, (c.cycleLength / maxLen) * plotHeight);
         const y = padTop + plotHeight - barH;
         const monthShort = SPANISH_MONTHS_SHORT[Number(c.startDate.slice(5, 7)) - 1];
@@ -922,6 +1139,35 @@ class CyloApp {
       })
       .join('');
 
+    let milestoneSvg = '';
+    if (hasMilestone) {
+      let rawLineX;
+      if (milestoneSplitIdx === 0) {
+        rawLineX = xForBar(0) - 10;
+      } else if (milestoneSplitIdx >= cycles.length) {
+        rawLineX = xForBar(cycles.length - 1) + barWidth + 12;
+      } else {
+        const leftBarRight = xForBar(milestoneSplitIdx - 1) + barWidth;
+        const rightBarLeft = xForBar(milestoneSplitIdx);
+        rawLineX = (leftBarRight + rightBarLeft) / 2;
+      }
+      const lineX = Math.round(rawLineX) + 0.5;
+      const milestoneLabel = `${getMilestoneChartLabel(contraceptiveMeta.method)} (${formatSpanishShortDate(milestoneDate)})`;
+      const pillWidth = Math.max(82, Math.round(milestoneLabel.length * 5.7) + 14);
+      const pillCenterX = clamp(lineX, pillWidth / 2 + 4, svgWidth - pillWidth / 2 - 4);
+
+      milestoneSvg = `
+        <g class="chart-milestone-marker" aria-label="Hito de método anticonceptivo: ${escapeHTML(milestoneLabel)}">
+          <line x1="${lineX}" y1="22" x2="${lineX}" y2="${baselineY}"
+            stroke="#5EEAD4" stroke-width="1.35" stroke-dasharray="4 3" opacity="0.88" />
+          <rect x="${(pillCenterX - pillWidth / 2).toFixed(1)}" y="4" width="${pillWidth}" height="17" rx="8.5"
+            fill="rgba(13, 148, 136, 0.24)" stroke="rgba(94, 234, 212, 0.55)" stroke-width="1" />
+          <text x="${pillCenterX.toFixed(1)}" y="15.5" text-anchor="middle"
+            fill="#5EEAD4" font-size="9.5" font-weight="700" font-variant-numeric="tabular-nums">${escapeHTML(milestoneLabel)}</text>
+        </g>
+      `;
+    }
+
     return `
       <svg width="${svgWidth}" height="${svgHeight}" viewBox="0 0 ${svgWidth} ${svgHeight}"
            shape-rendering="geometricPrecision" text-rendering="geometricPrecision"
@@ -933,23 +1179,22 @@ class CyloApp {
           </linearGradient>
         </defs>
 
-        <!-- Crisp Retina baseline grid -->
-        <line x1="${padLeft}" y1="${baselineY}" x2="${svgWidth - 8}" y2="${baselineY}"
+        <line x1="${padLeft - 6}" y1="${baselineY}" x2="${svgWidth - 8}" y2="${baselineY}"
           stroke="rgba(255,255,255,0.12)" stroke-width="1" />
 
-        <!-- Weighted average dashed reference line -->
-        <line x1="${padLeft}" y1="${avgY}" x2="${svgWidth - 8}" y2="${avgY}"
+        <line x1="${padLeft - 6}" y1="${avgY}" x2="${svgWidth - 8}" y2="${avgY}"
           stroke="rgba(255, 138, 168, 0.62)" stroke-width="1.2" stroke-dasharray="4 4" />
         <text x="${svgWidth - 8}" y="${(avgY - 5).toFixed(1)}" text-anchor="end"
-          fill="#FF8AA8" font-size="10.5" font-weight="600">Prom. ${avgCycleLength}d</text>
+          fill="#FF8AA8" font-size="10.5" font-weight="600">EWMA ${avgCycleLength}d</text>
 
+        ${milestoneSvg}
         ${bars}
       </svg>
     `;
   }
 
   /* --------------------------------------------------------------------------
-     TAB 4: PERFIL (PROFILE, FLO CYCLE SETTINGS, SHARED SPACE & BACKUPS)
+     TAB 4: PERFIL (PROFILE, COPPER IUD TIMELINE, CYCLE SETTINGS & BACKUPS)
      -------------------------------------------------------------------------- */
 
   bindProfileEvents() {
@@ -960,6 +1205,7 @@ class CyloApp {
         const ageRaw = this.panels.profile.querySelector('#profAge').value.trim();
         const weightRaw = this.panels.profile.querySelector('#profWeight').value.trim();
         const method = this.panels.profile.querySelector('#profMethod').value;
+        const startDateRaw = this.panels.profile.querySelector('#profMethodStartDate').value.trim();
         const notes = this.panels.profile.querySelector('#profNotes').value.trim();
 
         await store.saveProfile({
@@ -967,6 +1213,7 @@ class CyloApp {
           age: ageRaw !== '' ? Number(ageRaw) : null,
           weight_kg: weightRaw !== '' ? Number(weightRaw) : null,
           contraceptive_method: method,
+          contraceptive_start_date: startDateRaw || null,
           contraceptive_notes: notes,
         });
         this.showToast('Perfil actualizado correctamente', 'sync');
@@ -975,6 +1222,26 @@ class CyloApp {
 
     this.panels.profile.addEventListener('change', async (e) => {
       const target = e.target;
+      if (target.id === 'profMethod' || target.id === 'profMethodStartDate') {
+        // Live-update the Copper IUD adaptation informational preview inside the form before/on save
+        const methodEl = this.panels.profile.querySelector('#profMethod');
+        const dateEl = this.panels.profile.querySelector('#profMethodStartDate');
+        const previewHost = this.panels.profile.querySelector('#iudAdaptationPreviewHost');
+        if (methodEl && dateEl && previewHost) {
+          const meta = computeContraceptiveMeta({
+            contraceptive_method: methodEl.value,
+            contraceptive_start_date: dateEl.value.trim() || null,
+          });
+          previewHost.innerHTML = meta.isInAdaptation
+            ? `<div class="iud-info-card" role="status">
+                 <div class="iud-info-head tabular">${iconSvg('shield', 16)}<span>${escapeHTML(meta.pillLabel)}</span></div>
+                 <p class="iud-info-note">${escapeHTML(meta.noteText)}</p>
+               </div>`
+            : '';
+        }
+        return;
+      }
+
       if (target.id === 'toggleAutoCalc') {
         await store.saveProfile({
           auto_calculate: target.checked,
@@ -1050,7 +1317,7 @@ class CyloApp {
 
   renderProfile() {
     const p = store.profile;
-    const stats = store.predictions.stats;
+    const { stats, contraceptiveMeta } = store.predictions;
     const syncMeta = this.getSyncBadgeMeta();
     const manualCycle = p.cycle_length_override || stats.avgCycleLength;
     const manualPeriod = p.period_length_override || stats.avgPeriodDuration;
@@ -1095,6 +1362,23 @@ class CyloApp {
           </div>
 
           <div class="field-group">
+            <label class="field-label" for="profMethodStartDate">Fecha de inicio del método</label>
+            <input id="profMethodStartDate" class="field-input tabular" type="date"
+              value="${escapeHTML(p.contraceptive_start_date || '')}" />
+          </div>
+
+          <div id="iudAdaptationPreviewHost">
+            ${
+              contraceptiveMeta.isInAdaptation
+                ? `<div class="iud-info-card" role="status">
+                     <div class="iud-info-head tabular">${iconSvg('shield', 16)}<span>${escapeHTML(contraceptiveMeta.pillLabel)}</span></div>
+                     <p class="iud-info-note">${escapeHTML(contraceptiveMeta.noteText)}</p>
+                   </div>`
+                : ''
+            }
+          </div>
+
+          <div class="field-group">
             <label class="field-label" for="profNotes">Notas médicas o de método</label>
             <textarea id="profNotes" class="field-textarea" autocomplete="off"
               placeholder="Notas opcionales sobre método o recordatorios…">${escapeHTML(p.contraceptive_notes || '')}</textarea>
@@ -1108,7 +1392,7 @@ class CyloApp {
           <div class="settings-row">
             <div class="settings-row-info">
               <div class="settings-row-label">Cálculo automático</div>
-              <div class="settings-row-desc">Usa media ponderada excluyendo ciclos alterados</div>
+              <div class="settings-row-desc">Pronóstico EWMA (α=0.38) y bandas P10–P90</div>
             </div>
             <label class="ios-switch">
               <input type="checkbox" id="toggleAutoCalc" ${p.auto_calculate ? 'checked' : ''} aria-label="Cálculo automático del ciclo" />
@@ -1254,6 +1538,10 @@ class CyloApp {
             ${iconSvg('chevron-right', 18)}
           </button>
         </section>
+
+        <p class="medical-footnote">
+          El seguimiento del ciclo en Cylo es informativo y no constituye un método anticonceptivo.
+        </p>
 
         <button type="button" class="btn btn-danger-soft btn-full" data-action="sign-out">
           ${iconSvg('logout', 18)}

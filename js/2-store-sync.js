@@ -22,20 +22,26 @@ const FOREGROUND_POLL_INTERVAL_MS = 60000;
 
 const LOG_DATA_FIELDS = [
   'is_period',
+  'bleeding_type',
   'flow_level',
   'intimacy_type',
   'emergency_pill',
   'symptoms',
   'moods',
+  'health_tags',
+  'medication_notes',
   'weight_kg',
   'notes',
 ];
+
+const BLEEDING_TRIAD_FIELDS = ['is_period', 'bleeding_type', 'flow_level'];
 
 const PROFILE_DATA_FIELDS = [
   'subject_name',
   'age',
   'weight_kg',
   'contraceptive_method',
+  'contraceptive_start_date',
   'contraceptive_notes',
   'auto_calculate',
   'cycle_length_override',
@@ -65,26 +71,60 @@ function areFieldValuesEqual(a, b) {
 
 function isFieldMeaningfullySet(field, value) {
   if (field === 'is_period' || field === 'emergency_pill') return Boolean(value);
-  if (field === 'symptoms' || field === 'moods') return Array.isArray(value) && value.length > 0;
+  if (field === 'symptoms' || field === 'moods' || field === 'health_tags') {
+    return Array.isArray(value) && value.length > 0;
+  }
   if (field === 'weight_kg') return value !== null && value !== undefined && value !== '';
-  if (field === 'notes') return typeof value === 'string' && value.trim() !== '';
+  if (field === 'notes' || field === 'medication_notes') {
+    return typeof value === 'string' && value.trim() !== '';
+  }
   return value !== null && value !== undefined && value !== '';
 }
 
-function normalizeLogRecord(row) {
-  const isPeriod = Boolean(row.is_period);
+function normalizeProfileRecord(rawProfile = {}) {
+  const merged = { ...DEFAULT_PROFILE, ...(rawProfile || {}) };
+  const rawStart =
+    typeof merged.contraceptive_start_date === 'string'
+      ? merged.contraceptive_start_date.trim().slice(0, 10)
+      : null;
+  merged.contraceptive_start_date =
+    rawStart && /^\d{4}-\d{2}-\d{2}$/.test(rawStart) ? rawStart : null;
+  return merged;
+}
+
+function normalizeLogRecord(row = {}) {
+  const rawType = typeof row.bleeding_type === 'string' ? row.bleeding_type.trim() : null;
+  const validType =
+    rawType === 'period' || rawType === 'spotting' || rawType === 'withdrawal' ? rawType : null;
+
+  let isPeriod = Boolean(row.is_period);
+  let bleedingType = validType;
   let flowLevel = row.flow_level || null;
-  if (!isPeriod) flowLevel = null;
-  else if (!flowLevel) flowLevel = 'medium';
+
+  if (bleedingType === 'spotting') {
+    isPeriod = false;
+    flowLevel = 'spotting';
+  } else if (bleedingType === 'period' || bleedingType === 'withdrawal') {
+    isPeriod = true;
+    flowLevel = flowLevel && flowLevel !== 'spotting' ? flowLevel : 'medium';
+  } else {
+    // Backward compatibility for legacy rows without bleeding_type
+    bleedingType = isPeriod ? 'period' : null;
+    if (!isPeriod) flowLevel = null;
+    else if (!flowLevel) flowLevel = 'medium';
+  }
 
   return {
     log_date: row.log_date,
     is_period: isPeriod,
+    bleeding_type: bleedingType,
     flow_level: flowLevel,
     intimacy_type: row.intimacy_type || null,
     emergency_pill: Boolean(row.emergency_pill),
-    symptoms: Array.isArray(row.symptoms) ? [...new Set(row.symptoms)] : [],
-    moods: Array.isArray(row.moods) ? [...new Set(row.moods)] : [],
+    symptoms: Array.isArray(row.symptoms) ? [...new Set(row.symptoms.filter(Boolean))] : [],
+    moods: Array.isArray(row.moods) ? [...new Set(row.moods.filter(Boolean))] : [],
+    health_tags: Array.isArray(row.health_tags) ? [...new Set(row.health_tags.filter(Boolean))] : [],
+    medication_notes: typeof row.medication_notes === 'string' ? row.medication_notes : '',
     weight_kg: row.weight_kg !== '' && row.weight_kg !== undefined ? row.weight_kg : null,
     notes: typeof row.notes === 'string' ? row.notes : '',
     updated_by: row.updated_by || null,
@@ -420,8 +460,13 @@ export class CyloStore {
       this.space = snapshot.space || null;
       this.members = Array.isArray(snapshot.members) ? snapshot.members : [];
       this.currentMember = snapshot.currentMember || null;
-      this.profile = { ...DEFAULT_PROFILE, ...(snapshot.profile || {}) };
-      this.dailyLogsMap = snapshot.dailyLogsMap || {};
+      this.profile = normalizeProfileRecord(snapshot.profile);
+      const restoredLogs = {};
+      for (const [dateKey, rawRow] of Object.entries(snapshot.dailyLogsMap || {})) {
+        if (!rawRow) continue;
+        restoredLogs[dateKey] = normalizeLogRecord({ ...rawRow, log_date: rawRow.log_date || dateKey });
+      }
+      this.dailyLogsMap = restoredLogs;
       this.cycleOverridesMap = snapshot.cycleOverridesMap || {};
     } else if (this.session) {
       // Session survived even if state snapshot was missing: keep user authenticated offline
@@ -603,7 +648,10 @@ export class CyloStore {
     }
 
     if (payload.profile) {
-      this.profile = { ...DEFAULT_PROFILE, ...payload.profile };
+      this.profile = normalizeProfileRecord({
+        ...(replaceAll ? {} : this.profile),
+        ...payload.profile,
+      });
     }
 
     if (Array.isArray(payload.cycle_overrides)) {
@@ -1011,9 +1059,42 @@ export class CyloStore {
     }
 
     // Both local pending upsert_log and remote row exist on same date: merge field by field
+    const baseNormalized = normalizeLogRecord({ log_date: logDate, ...base });
+    const localNormalized = normalizeLogRecord({ log_date: logDate, ...localRec });
     const merged = { ...remote };
 
+    // Resolve bleeding triad (is_period, bleeding_type, flow_level) atomically so states stay coherent
+    const localEditedBleeding = BLEEDING_TRIAD_FIELDS.some((f) => Boolean(fieldTimestamps[f]));
+    const remoteChangedBleeding = BLEEDING_TRIAD_FIELDS.some(
+      (f) => !areFieldValuesEqual(remote[f], baseNormalized[f])
+    );
+
+    if (!localEditedBleeding) {
+      for (const f of BLEEDING_TRIAD_FIELDS) merged[f] = remote[f];
+    } else if (!remoteChangedBleeding) {
+      for (const f of BLEEDING_TRIAD_FIELDS) merged[f] = localNormalized[f];
+    } else {
+      const localHasBleed = Boolean(localNormalized.is_period || localNormalized.bleeding_type);
+      const remoteHasBleed = Boolean(remote.is_period || remote.bleeding_type);
+      const localBleedTs = Math.max(
+        ...BLEEDING_TRIAD_FIELDS.map((f) => Date.parse(fieldTimestamps[f] || 0)),
+        Date.parse(op.client_updated_at || 0)
+      );
+      const remoteTs = Date.parse(remote.updated_at || 0);
+      const winner =
+        localHasBleed && !remoteHasBleed
+          ? localNormalized
+          : remoteHasBleed && !localHasBleed
+            ? remote
+            : localBleedTs >= remoteTs
+              ? localNormalized
+              : remote;
+      for (const f of BLEEDING_TRIAD_FIELDS) merged[f] = winner[f];
+    }
+
     for (const field of LOG_DATA_FIELDS) {
+      if (BLEEDING_TRIAD_FIELDS.includes(field)) continue;
+
       const localEdited = Boolean(fieldTimestamps[field]);
       if (!localEdited) {
         // Local partner did not touch this field -> keep remote partner's value
@@ -1021,43 +1102,43 @@ export class CyloStore {
         continue;
       }
 
-      const remoteChangedFromBase = !areFieldValuesEqual(remote[field], base[field]);
+      const remoteChangedFromBase = !areFieldValuesEqual(remote[field], baseNormalized[field]);
       if (!remoteChangedFromBase) {
         // Remote partner did not touch this field -> local partner's edit always wins
-        merged[field] = localRec[field];
+        merged[field] = localNormalized[field];
         continue;
       }
 
       // Both partners modified the exact same field while offline:
-      if (field === 'symptoms' || field === 'moods') {
-        // Union non-empty symptom/mood tags when both added tags
-        const union = [...new Set([...(remote[field] || []), ...(localRec[field] || [])])];
+      if (field === 'symptoms' || field === 'moods' || field === 'health_tags') {
+        // Union non-empty symptom/mood/health tags when both added tags
+        const union = [...new Set([...(remote[field] || []), ...(localNormalized[field] || [])])];
         merged[field] = union;
       } else if (
-        field === 'notes' &&
-        remote.notes &&
-        localRec.notes &&
-        remote.notes.trim() !== localRec.notes.trim()
+        (field === 'notes' || field === 'medication_notes') &&
+        remote[field] &&
+        localNormalized[field] &&
+        remote[field].trim() !== localNormalized[field].trim()
       ) {
-        const rTrim = remote.notes.trim();
-        const lTrim = localRec.notes.trim();
-        merged.notes = rTrim.includes(lTrim)
+        const rTrim = remote[field].trim();
+        const lTrim = localNormalized[field].trim();
+        merged[field] = rTrim.includes(lTrim)
           ? rTrim
           : lTrim.includes(rTrim)
             ? lTrim
             : `${rTrim} · ${lTrim}`;
       } else {
         // Scalar conflict: preserve non-empty value if one side is empty, otherwise timestamp LWW
-        const localSet = isFieldMeaningfullySet(field, localRec[field]);
+        const localSet = isFieldMeaningfullySet(field, localNormalized[field]);
         const remoteSet = isFieldMeaningfullySet(field, remote[field]);
         if (localSet && !remoteSet) {
-          merged[field] = localRec[field];
+          merged[field] = localNormalized[field];
         } else if (remoteSet && !localSet) {
           merged[field] = remote[field];
         } else {
           const localTs = Date.parse(fieldTimestamps[field] || op.client_updated_at || 0);
           const remoteTs = Date.parse(remote.updated_at || 0);
-          merged[field] = localTs >= remoteTs ? localRec[field] : remote[field];
+          merged[field] = localTs >= remoteTs ? localNormalized[field] : remote[field];
         }
       }
     }
@@ -1243,40 +1324,43 @@ export class CyloStore {
   }
 
   mergeRemoteProfile(remoteProf) {
+    const normalizedRemote = normalizeProfileRecord(remoteProf);
     const pendingIdx = this.offlineQueue.findIndex((op) => op.key === 'profile');
     if (pendingIdx === -1) {
       const prev = this.profile;
-      const next = { ...DEFAULT_PROFILE, ...remoteProf };
-      const changed = PROFILE_DATA_FIELDS.some((f) => !areFieldValuesEqual(prev[f], next[f]));
-      this.profile = next;
+      const changed = PROFILE_DATA_FIELDS.some((f) => !areFieldValuesEqual(prev[f], normalizedRemote[f]));
+      this.profile = normalizedRemote;
       return changed;
     }
 
     // Merge non-conflicting profile fields using fieldTimestamps
     const op = this.offlineQueue[pendingIdx];
-    const base = op.baseRecord || DEFAULT_PROFILE;
+    const base = normalizeProfileRecord(op.baseRecord || DEFAULT_PROFILE);
     const fieldTimestamps = op.fieldTimestamps || {};
-    const localProf = op.record || this.profile;
-    const merged = { ...DEFAULT_PROFILE, ...remoteProf };
+    const localProf = normalizeProfileRecord(op.record || this.profile);
+    const merged = { ...normalizedRemote };
 
     for (const f of PROFILE_DATA_FIELDS) {
       if (!fieldTimestamps[f]) {
-        merged[f] = remoteProf[f] ?? DEFAULT_PROFILE[f];
-      } else if (areFieldValuesEqual(remoteProf[f], base[f])) {
+        merged[f] = normalizedRemote[f] ?? DEFAULT_PROFILE[f];
+      } else if (areFieldValuesEqual(normalizedRemote[f], base[f])) {
         merged[f] = localProf[f];
       } else {
         const localTs = Date.parse(fieldTimestamps[f] || op.client_updated_at || 0);
-        const remoteTs = Date.parse(remoteProf.updated_at || 0);
-        merged[f] = localTs >= remoteTs ? localProf[f] : remoteProf[f];
+        const remoteTs = Date.parse(normalizedRemote.updated_at || 0);
+        merged[f] = localTs >= remoteTs ? localProf[f] : normalizedRemote[f];
       }
     }
 
-    const changed = PROFILE_DATA_FIELDS.some((f) => !areFieldValuesEqual(this.profile[f], merged[f]));
-    this.profile = merged;
+    const normalizedMerged = normalizeProfileRecord(merged);
+    const changed = PROFILE_DATA_FIELDS.some(
+      (f) => !areFieldValuesEqual(this.profile[f], normalizedMerged[f])
+    );
+    this.profile = normalizedMerged;
     this.offlineQueue[pendingIdx] = {
       ...op,
-      baseRecord: clonePlain(remoteProf),
-      record: clonePlain(merged),
+      baseRecord: clonePlain(normalizedRemote),
+      record: clonePlain(normalizedMerged),
     };
     return changed;
   }
@@ -1297,7 +1381,7 @@ export class CyloStore {
     for (const op of queueSnapshot) {
       try {
         if (op.type === 'upsert_log') {
-          const r = op.record;
+          const r = normalizeLogRecord(op.record);
           const rows = await this.supabaseRest('daily_logs?on_conflict=space_id,log_date', {
             method: 'POST',
             headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
@@ -1305,11 +1389,14 @@ export class CyloStore {
               space_id: spaceId,
               log_date: r.log_date,
               is_period: Boolean(r.is_period),
+              bleeding_type: r.bleeding_type || null,
               flow_level: r.flow_level || null,
               intimacy_type: r.intimacy_type || null,
               emergency_pill: Boolean(r.emergency_pill),
               symptoms: Array.isArray(r.symptoms) ? r.symptoms : [],
               moods: Array.isArray(r.moods) ? r.moods : [],
+              health_tags: Array.isArray(r.health_tags) ? r.health_tags : [],
+              medication_notes: r.medication_notes || '',
               weight_kg: r.weight_kg ?? null,
               notes: r.notes || '',
               updated_by: this.session?.user?.id || null,
@@ -1353,7 +1440,7 @@ export class CyloStore {
             }
           }
         } else if (op.type === 'upsert_profile') {
-          const p = op.record;
+          const p = normalizeProfileRecord(op.record);
           const rows = await this.supabaseRest('cycle_profiles?on_conflict=space_id', {
             method: 'POST',
             headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
@@ -1363,6 +1450,7 @@ export class CyloStore {
               age: p.age ?? null,
               weight_kg: p.weight_kg ?? null,
               contraceptive_method: p.contraceptive_method || 'none',
+              contraceptive_start_date: p.contraceptive_start_date || null,
               contraceptive_notes: p.contraceptive_notes || '',
               auto_calculate: Boolean(p.auto_calculate),
               cycle_length_override: p.cycle_length_override ?? null,
@@ -1374,7 +1462,7 @@ export class CyloStore {
             }),
           });
           if (Array.isArray(rows) && rows[0]) {
-            this.profile = { ...DEFAULT_PROFILE, ...rows[0] };
+            this.profile = normalizeProfileRecord(rows[0]);
             if (rows[0].updated_at && rows[0].updated_at > (this.lastSyncedAtBySpace[spaceId] || '')) {
               this.lastSyncedAtBySpace[spaceId] = rows[0].updated_at;
             }
@@ -1757,11 +1845,14 @@ export class CyloStore {
   isLogEmpty(log) {
     return (
       !log.is_period &&
+      !log.bleeding_type &&
       !log.flow_level &&
       !log.intimacy_type &&
       !log.emergency_pill &&
       (!log.symptoms || log.symptoms.length === 0) &&
       (!log.moods || log.moods.length === 0) &&
+      (!log.health_tags || log.health_tags.length === 0) &&
+      (!log.medication_notes || log.medication_notes.trim() === '') &&
       (log.weight_kg === null || log.weight_kg === '' || log.weight_kg === undefined) &&
       (!log.notes || log.notes.trim() === '')
     );
@@ -1778,11 +1869,14 @@ export class CyloStore {
           prevRecord || {
             log_date: logDate,
             is_period: false,
+            bleeding_type: null,
             flow_level: null,
             intimacy_type: null,
             emergency_pill: false,
             symptoms: [],
             moods: [],
+            health_tags: [],
+            medication_notes: '',
             weight_kg: null,
             notes: '',
           }
@@ -1862,11 +1956,14 @@ export class CyloStore {
     const existing = prevRecord || {
       log_date: logDate,
       is_period: false,
+      bleeding_type: null,
       flow_level: null,
       intimacy_type: null,
       emergency_pill: false,
       symptoms: [],
       moods: [],
+      health_tags: [],
+      medication_notes: '',
       weight_kg: null,
       notes: '',
     };
@@ -1880,15 +1977,40 @@ export class CyloStore {
       updated_at: clientUpdatedAt,
     };
 
-    // Keep is_period and flow_level coherent
-    if (patch.flow_level && patch.flow_level !== null && patch.is_period === undefined) {
-      draft.is_period = true;
-    }
-    if (patch.is_period === false) {
-      draft.flow_level = null;
-    }
-    if (draft.is_period && !draft.flow_level) {
-      draft.flow_level = 'medium';
+    // Keep bleeding_type, is_period, and flow_level coherent across partial & full patches
+    if ('bleeding_type' in patch) {
+      if (patch.bleeding_type === 'spotting') {
+        draft.is_period = false;
+        draft.bleeding_type = 'spotting';
+        draft.flow_level = 'spotting';
+      } else if (patch.bleeding_type === 'period' || patch.bleeding_type === 'withdrawal') {
+        draft.is_period = true;
+        draft.bleeding_type = patch.bleeding_type;
+        draft.flow_level =
+          draft.flow_level && draft.flow_level !== 'spotting' ? draft.flow_level : 'medium';
+      } else {
+        draft.is_period = false;
+        draft.bleeding_type = null;
+        draft.flow_level = null;
+      }
+    } else {
+      if (patch.flow_level === 'spotting') {
+        draft.is_period = false;
+        draft.bleeding_type = 'spotting';
+        draft.flow_level = 'spotting';
+      } else if (patch.flow_level && patch.is_period === undefined) {
+        draft.is_period = true;
+        draft.bleeding_type =
+          draft.bleeding_type === 'withdrawal' ? 'withdrawal' : 'period';
+      } else if (patch.is_period === true) {
+        draft.bleeding_type =
+          draft.bleeding_type === 'withdrawal' ? 'withdrawal' : 'period';
+        draft.flow_level =
+          draft.flow_level && draft.flow_level !== 'spotting' ? draft.flow_level : 'medium';
+      } else if (patch.is_period === false) {
+        draft.bleeding_type = null;
+        draft.flow_level = null;
+      }
     }
 
     const next = normalizeLogRecord(draft);
@@ -1924,10 +2046,28 @@ export class CyloStore {
 
   async togglePeriodDate(logDate) {
     const existing = this.dailyLogsMap[logDate];
-    const nextIsPeriod = !(existing && existing.is_period);
+    const isTruePeriod = Boolean(existing && existing.is_period && existing.bleeding_type !== 'spotting');
+    const nextIsPeriod = !isTruePeriod;
     await this.saveDailyLog(logDate, {
       is_period: nextIsPeriod,
-      flow_level: nextIsPeriod ? existing?.flow_level || 'medium' : null,
+      bleeding_type: nextIsPeriod ? 'period' : null,
+      flow_level: nextIsPeriod
+        ? existing?.flow_level && existing.flow_level !== 'spotting'
+          ? existing.flow_level
+          : 'medium'
+        : null,
+    });
+  }
+
+  async markPeriodDayOne(logDate = getTodayISO()) {
+    const existing = this.dailyLogsMap[logDate];
+    await this.saveDailyLog(logDate, {
+      is_period: true,
+      bleeding_type: 'period',
+      flow_level:
+        existing?.flow_level && existing.flow_level !== 'spotting'
+          ? existing.flow_level
+          : 'medium',
     });
   }
 
@@ -1965,12 +2105,12 @@ export class CyloStore {
     const clientUpdatedAt = new Date().toISOString();
     const prevProfile = clonePlain(this.profile);
 
-    this.profile = {
+    this.profile = normalizeProfileRecord({
       ...this.profile,
       ...patch,
       updated_by: actor.userId,
       updated_at: clientUpdatedAt,
-    };
+    });
 
     this.enqueueProfileMutation({
       prevProfile,
@@ -2000,18 +2140,25 @@ export class CyloStore {
         const existing = prevRecord || {
           log_date: cur,
           is_period: false,
+          bleeding_type: null,
           flow_level: null,
           intimacy_type: null,
           emergency_pill: false,
           symptoms: [],
           moods: [],
+          health_tags: [],
+          medication_notes: '',
           weight_kg: null,
           notes: '',
         };
         const updated = normalizeLogRecord({
           ...existing,
           is_period: true,
-          flow_level: existing.flow_level || 'medium',
+          bleeding_type: 'period',
+          flow_level:
+            existing.flow_level && existing.flow_level !== 'spotting'
+              ? existing.flow_level
+              : 'medium',
           updated_by: actor.userId,
           updated_by_name: actor.displayName,
           updated_at: clientUpdatedAt,
@@ -2023,7 +2170,7 @@ export class CyloStore {
           nextRecord: updated,
           isDelete: false,
           clientUpdatedAt,
-          explicitFields: ['is_period', 'flow_level'],
+          explicitFields: ['is_period', 'bleeding_type', 'flow_level'],
         });
         countDays++;
         cur = addDaysISO(cur, 1);
@@ -2085,7 +2232,7 @@ export class CyloStore {
 
   exportJsonBackup() {
     return {
-      version: 1,
+      version: 2,
       app: 'Cylo',
       exported_at: new Date().toISOString(),
       space: this.space,

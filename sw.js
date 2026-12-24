@@ -4,7 +4,7 @@
    never caches Supabase Auth, PostgREST, or Realtime endpoints.
    ============================================================================ */
 
-const CACHE_NAME = 'cylo-shell-v2';
+const CACHE_NAME = 'cylo-shell-v3';
 
 const APP_SHELL_ASSETS = [
   './',

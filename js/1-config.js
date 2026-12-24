@@ -22,16 +22,21 @@ export const PREDICTION_DEFAULTS = {
   defaultCycleLength: 29,
   defaultPeriodLength: 5,
   defaultLutealPhase: 14,
+  ewmaAlpha: 0.38,
   minValidCycle: 21,
   maxValidCycle: 60,
   recentCyclesWindow: 6,
   recentEpisodesWindow: 8,
   recentWeights: [1, 1.5, 2, 2.5, 3, 3.5],
+  minRecentMarginDays: 1,
+  maxSteadyRecentMarginDays: 3,
   minMarginDays: 2,
   maxMarginDays: 7,
   irregularSigmaThreshold: 4,
   maxFertileWindowDays: 12,
   futureCyclesToProject: 6,
+  iudPostCyclesThreshold: 3,
+  iudAdaptationMonths: 6,
 };
 
 export const DEFAULT_PROFILE = {
@@ -39,6 +44,7 @@ export const DEFAULT_PROFILE = {
   age: null,
   weight_kg: null,
   contraceptive_method: 'none',
+  contraceptive_start_date: null,
   contraceptive_notes: '',
   auto_calculate: true,
   cycle_length_override: null,
@@ -47,6 +53,18 @@ export const DEFAULT_PROFILE = {
   show_fertile_window: true,
   show_cycle_days: false,
 };
+
+export const BLEEDING_MODE_OPTIONS = [
+  { id: 'none', label: 'Ninguno' },
+  { id: 'spotting', label: 'Manchado' },
+  { id: 'period', label: 'Periodo' },
+];
+
+export const PERIOD_FLOW_OPTIONS = [
+  { id: 'light', label: 'Ligero' },
+  { id: 'medium', label: 'Medio' },
+  { id: 'heavy', label: 'Abundante' },
+];
 
 export const FLOW_OPTIONS = [
   { id: null, label: 'Ninguno' },
@@ -60,6 +78,7 @@ export const INTIMACY_OPTIONS = [
   { id: null, label: 'No' },
   { id: 'protected', label: 'Con protección' },
   { id: 'unprotected', label: 'Sin protección' },
+  { id: 'iud_only', label: 'Solo DIU' },
   { id: 'other', label: 'Otro' },
 ];
 
@@ -67,8 +86,16 @@ export const INTIMACY_LABELS = {
   logged: 'Registrado',
   protected: 'Con protección',
   unprotected: 'Sin protección',
+  iud_only: 'Solo DIU',
   other: 'Otro',
 };
+
+export const HEALTH_TAG_OPTIONS = [
+  { id: 'uti', label: 'Infección urinaria' },
+  { id: 'vaginal_infection', label: 'Infección / molestia vaginal' },
+  { id: 'burning_discomfort', label: 'Ardor / molestia' },
+  { id: 'unusual_discharge', label: 'Flujo inusual' },
+];
 
 export const SYMPTOM_OPTIONS = [
   { id: 'cramps', label: 'Cólicos' },
@@ -93,9 +120,10 @@ export const MOOD_OPTIONS = [
 
 export const CONTRACEPTIVE_OPTIONS = [
   { id: 'none', label: 'Ninguno' },
+  { id: 'copper_iud', label: 'DIU de cobre' },
   { id: 'condom', label: 'Preservativo' },
   { id: 'daily_pill', label: 'Pastillas diarias' },
-  { id: 'iud', label: 'DIU' },
+  { id: 'iud', label: 'DIU hormonal' },
   { id: 'implant', label: 'Implante' },
   { id: 'injection', label: 'Inyección' },
   { id: 'other', label: 'Otro' },
@@ -292,6 +320,10 @@ export function iconSvg(name, size = 22, extraClass = '') {
       return `<svg ${base}><path d="M9.5 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h3.5M15.5 16.5 20 12l-4.5-4.5M20 12H9.5"/></svg>`;
     case 'edit':
       return `<svg ${base}><path d="M15.5 4.5 19.5 8.5 8.5 19.5H4.5v-4l11-11Z"/></svg>`;
+    case 'medical':
+      return `<svg ${base}><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M12 8.5v7M8.5 12h7"/></svg>`;
+    case 'target':
+      return `<svg ${base}><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/></svg>`;
     default:
       return '';
   }

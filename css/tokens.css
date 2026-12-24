@@ -30,6 +30,10 @@
   --raw-amber-400: #FBBF24;
   --raw-amber-500: #F59E0B;
 
+  --raw-violet-200: #DDD6FE;
+  --raw-violet-300: #C4B5FD;
+  --raw-violet-400: #A78BFA;
+
   --raw-white: #FAFAFA;
   --raw-zinc-300: #D4D4D8;
   --raw-zinc-400: #A1A1AA;
@@ -74,6 +78,12 @@
   --accent-amber-text: var(--raw-amber-400);
   --accent-amber-soft: rgba(245, 158, 11, 0.15);
   --accent-amber-border: rgba(245, 158, 11, 0.38);
+  --accent-withdrawal-grad: linear-gradient(135deg, #FB7185 0%, #F59E0B 100%);
+
+  --accent-health: var(--raw-violet-400);
+  --accent-health-text: var(--raw-violet-200);
+  --accent-health-soft: rgba(167, 139, 250, 0.16);
+  --accent-health-border: rgba(167, 139, 250, 0.44);
 
   --accent-heart: #FF3B6B;
   --accent-silver: #C8C8D0;
