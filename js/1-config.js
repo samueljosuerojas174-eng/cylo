@@ -3,10 +3,13 @@
    ============================================================================ */
 
 // Replace with your Supabase Project URL and public/publishable anon key.
-// NEVER place a service_role or secret key in client-side code.
+// NEVER place a service_role, secret key, or VAPID private key in client-side code.
 export const SUPABASE_CONFIG = {
   url: 'https://zvtpodkbeugzzghkwgls.supabase.co',
   publishableKey: 'sb_publishable_ot34LwJnhCyhzzeV7ulW8g_s1hm_AL0',
+  vapidPublicKey:
+    'BPD9lrf8T826G6d5nqgI3vBcbK7wU1KQidQJ1M-rEw9Slt1yD3defVthmpRCVszUZiDNspL3DUh2n5DDJe1zkJ0',
+  pushFunctionName: 'cylo-push',
 };
 
 export const STORAGE_KEYS = {
@@ -16,6 +19,15 @@ export const STORAGE_KEYS = {
   MODE: 'cylo_v1_mode',
   LAST_SYNC: 'cylo_v1_last_sync',
   CUSTOM_CONFIG: 'cylo_v1_supabase_cfg',
+  PUSH_PREFS: 'cylo.pushPrefs.v1',
+  PUSH_SYNC_META: 'cylo.pushSyncMeta.v1',
+};
+
+export const DEFAULT_PUSH_PREFS = {
+  partner_updates: true,
+  period_soon: true,
+  fertile_ovulation: false,
+  discreet_mode: true,
 };
 
 export const PREDICTION_DEFAULTS = {
@@ -196,12 +208,38 @@ export function getEffectiveSupabaseConfig() {
   }
   const url = (saved?.url || SUPABASE_CONFIG.url || '').trim().replace(/\/+$/, '');
   const publishableKey = (saved?.publishableKey || SUPABASE_CONFIG.publishableKey || '').trim();
-  return { url, publishableKey };
+  const vapidPublicKey = (saved?.vapidPublicKey || SUPABASE_CONFIG.vapidPublicKey || '').trim();
+  const pushFunctionName = (
+    saved?.pushFunctionName ||
+    SUPABASE_CONFIG.pushFunctionName ||
+    'cylo-push'
+  ).trim();
+  return { url, publishableKey, vapidPublicKey, pushFunctionName };
 }
 
 export function isSupabaseConfigured() {
   const { url, publishableKey } = getEffectiveSupabaseConfig();
   return Boolean(url && publishableKey && url.startsWith('https://'));
+}
+
+export function isVapidConfigured() {
+  const { vapidPublicKey } = getEffectiveSupabaseConfig();
+  return Boolean(vapidPublicKey && vapidPublicKey.length >= 60);
+}
+
+export function urlBase64ToUint8Array(base64String) {
+  const cleaned = String(base64String || '').trim();
+  if (!cleaned) {
+    throw new Error('Empty VAPID public key.');
+  }
+  const padding = '='.repeat((4 - (cleaned.length % 4)) % 4);
+  const base64 = (cleaned + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i++) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
 }
 
 /* ============================================================================

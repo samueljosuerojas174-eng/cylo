@@ -18,6 +18,26 @@ import { store } from './2-store-sync.js';
 const START_YEAR = 2025;
 const END_YEAR = 2027;
 
+/**
+ * Run a window scroll operation with zero visible travel. The root element
+ * declares `scroll-behavior: smooth`, which would otherwise turn 'auto'
+ * scrolls into animated ones, so it is overridden inline for the call.
+ */
+export function withInstantScroll(fn) {
+  const root = document.documentElement;
+  const prev = root.style.scrollBehavior;
+  root.style.scrollBehavior = 'auto';
+  try {
+    fn();
+  } finally {
+    root.style.scrollBehavior = prev;
+  }
+}
+
+export function scrollWindowInstant(top = 0) {
+  withInstantScroll(() => window.scrollTo({ top, left: 0, behavior: 'instant' }));
+}
+
 function classifyDayBleeding(meta, log) {
   const isSpotting = Boolean(
     meta?.isSpotting ||
@@ -81,37 +101,53 @@ export class CalendarController {
   jumpToMonth(year, monthIndex) {
     this.subView = 'month';
     this.pendingScrollMonthKey = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
-    this.render();
+    this.render({ preserveScroll: false });
     this.flushPendingScroll();
   }
 
-  scrollToToday(smooth = true) {
-    const today = getTodayISO();
-    const key = today.slice(0, 7);
+  scrollToMonthKey(key, smooth = false) {
     const el = this.container.querySelector(`[data-month-key="${key}"]`);
-    if (el) {
-      el.scrollIntoView({ behavior: smooth ? 'smooth' : 'auto', block: 'start' });
+    if (!el) return false;
+    if (smooth) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      withInstantScroll(() => el.scrollIntoView({ behavior: 'instant', block: 'start' }));
     }
+    return true;
+  }
+
+  /** Smooth travel is reserved for the in-calendar "Volver a Hoy" pill. */
+  scrollToToday(smooth = false) {
+    return this.scrollToMonthKey(getTodayISO().slice(0, 7), smooth);
+  }
+
+  /**
+   * Called synchronously right after the panel is shown and rendered, in the
+   * same task, so the first painted frame is already on the target month.
+   */
+  positionOnEnter() {
+    if (this.subView !== 'month') {
+      scrollWindowInstant(0);
+      return;
+    }
+    const key = this.pendingScrollMonthKey || getTodayISO().slice(0, 7);
+    this.pendingScrollMonthKey = null;
+    this.hasScrolledToToday = true;
+    if (!this.scrollToMonthKey(key, false)) scrollWindowInstant(0);
   }
 
   flushPendingScroll() {
     if (this.subView !== 'month') return;
     if (this.pendingScrollMonthKey) {
-      const target = this.container.querySelector(
-        `[data-month-key="${this.pendingScrollMonthKey}"]`
-      );
+      const key = this.pendingScrollMonthKey;
       this.pendingScrollMonthKey = null;
-      if (target) {
-        requestAnimationFrame(() => {
-          target.scrollIntoView({ behavior: 'auto', block: 'start' });
-        });
-      }
+      this.scrollToMonthKey(key, false);
       return;
     }
 
     if (!this.hasScrolledToToday) {
       this.hasScrolledToToday = true;
-      requestAnimationFrame(() => this.scrollToToday(false));
+      this.scrollToToday(false);
     }
   }
 
@@ -122,8 +158,9 @@ export class CalendarController {
         const nextView = subBtn.dataset.calSubview;
         if (nextView !== this.subView) {
           this.subView = nextView;
-          this.render();
-          if (nextView === 'month') this.flushPendingScroll();
+          this.render({ preserveScroll: false });
+          if (nextView === 'month') this.scrollToToday(false);
+          else scrollWindowInstant(0);
         }
         return;
       }
@@ -152,9 +189,12 @@ export class CalendarController {
       if (e.target.closest('[data-action="jump-today"]')) {
         if (this.subView !== 'month') {
           this.subView = 'month';
-          this.render();
+          this.render({ preserveScroll: false });
+          this.scrollToToday(false);
+          return;
         }
-        requestAnimationFrame(() => this.scrollToToday(true));
+        // Explicit user intent while already inside the month stream: smooth travel
+        this.scrollToToday(true);
         return;
       }
 
@@ -165,7 +205,7 @@ export class CalendarController {
     });
   }
 
-  render() {
+  render({ preserveScroll = true } = {}) {
     const prevScrollY = window.scrollY;
     const wasInMonth = Boolean(this.container.querySelector('.cal-months-stream'));
 
@@ -237,8 +277,14 @@ export class CalendarController {
 
     this.container.innerHTML = headerHtml + legendHtml + bodyHtml + floatingHtml;
 
-    if (wasInMonth && this.subView === 'month' && !this.pendingScrollMonthKey && this.hasScrolledToToday) {
-      window.scrollTo(0, prevScrollY);
+    if (
+      preserveScroll &&
+      wasInMonth &&
+      this.subView === 'month' &&
+      !this.pendingScrollMonthKey &&
+      this.hasScrolledToToday
+    ) {
+      scrollWindowInstant(prevScrollY);
     }
   }
 

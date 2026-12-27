@@ -28,7 +28,16 @@
     <link rel="stylesheet" href="./css/views.css" />
   </head>
 
-  <body data-phase="menstrual">
+  <body data-phase="menstrual" class="is-launching">
+    <!-- Cold-launch floating logo splash (dismissed by 6-app.js; CSS fallback auto-hides) -->
+    <div id="splashScreen" class="splash-screen" aria-hidden="true">
+      <div class="splash-aura"></div>
+      <div class="splash-brand">
+        <img src="./assets/icon.svg" alt="" class="splash-logo" width="80" height="80" decoding="async" />
+        <span class="splash-wordmark">Cylo</span>
+      </div>
+    </div>
+
     <div class="app-ambient" aria-hidden="true"></div>
 
     <!-- Top Toast Feedback Pill -->

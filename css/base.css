@@ -899,6 +899,131 @@ body[data-phase="altered"] {
 }
 
 /* ==========================================================================
+   Cold-Launch Floating Logo Splash
+   ========================================================================== */
+
+.splash-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000000;
+  opacity: 1;
+  transition: opacity 420ms cubic-bezier(0.32, 0.72, 0, 1),
+              transform 420ms cubic-bezier(0.32, 0.72, 0, 1);
+  /* Hard CSS fallback: never stays on screen if JS fails to dismiss it */
+  animation: splashFailsafe 1ms linear 4s forwards;
+}
+
+.splash-screen[hidden] {
+  display: none;
+}
+
+.splash-screen.is-leaving {
+  opacity: 0;
+  transform: scale(1.03);
+  pointer-events: none;
+}
+
+.splash-aura {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 320px;
+  height: 320px;
+  margin: -180px 0 0 -160px;
+  border-radius: 50%;
+  background: radial-gradient(
+    closest-side,
+    rgba(255, 92, 122, 0.24) 0%,
+    rgba(255, 45, 107, 0.10) 46%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  animation: splashAura 2400ms ease-in-out infinite alternate;
+  pointer-events: none;
+}
+
+.splash-brand {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  animation: splashEnter 520ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.splash-logo {
+  width: 80px;
+  height: 80px;
+  border-radius: 22px;
+  box-shadow: 0 14px 38px rgba(255, 45, 107, 0.26);
+  animation: splashFloat 2400ms ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+.splash-wordmark {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.78);
+}
+
+@keyframes splashEnter {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes splashFloat {
+  from {
+    transform: translateY(5px);
+  }
+  to {
+    transform: translateY(-5px);
+  }
+}
+
+@keyframes splashAura {
+  from {
+    opacity: 0.7;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes splashFailsafe {
+  to {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+
+/* Shell softly settles in while the splash lifts away */
+body.is-settling .auth-overlay,
+body.is-settling .view-panel.is-active,
+body.is-settling .tab-dock-wrap {
+  animation: shellSettle 420ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@keyframes shellSettle {
+  from {
+    opacity: 0;
+    scale: 0.985;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+/* ==========================================================================
    Accessibility: Reduced Motion & Reduced Transparency
    ========================================================================== */
 
@@ -958,6 +1083,35 @@ body[data-phase="altered"] {
 
   .sheet-root.is-open .sheet-panel {
     opacity: 1;
+  }
+}
+
+/* Splash under reduced motion: quick crisp fade, no float, no scale */
+@media (prefers-reduced-motion: reduce) {
+  .splash-screen {
+    transition: opacity 350ms ease;
+  }
+
+  .splash-screen.is-leaving {
+    transform: none;
+  }
+
+  .splash-aura,
+  .splash-logo,
+  .splash-brand {
+    animation: none;
+  }
+
+  body.is-settling .auth-overlay,
+  body.is-settling .view-panel.is-active,
+  body.is-settling .tab-dock-wrap {
+    animation: shellFade 350ms ease both;
+  }
+
+  @keyframes shellFade {
+    from {
+      opacity: 0;
+    }
   }
 }
 

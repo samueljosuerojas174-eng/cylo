@@ -1,10 +1,10 @@
 ﻿/* ============================================================================
-   Cylo Service Worker â€” Offline-First App Shell Caching (GitHub Pages & iOS Safe)
+   Cylo Service Worker — Offline-First App Shell & iOS Web Push (v4.0)
    Strictly relative ./ asset paths; excludes optional private seed data and
-   never caches Supabase Auth, PostgREST, or Realtime endpoints.
+   never caches Supabase Auth, PostgREST, Edge Functions, or Realtime endpoints.
    ============================================================================ */
 
-const CACHE_NAME = 'cylo-shell-v8';
+const CACHE_NAME = 'cylo-shell-v10';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -52,7 +52,8 @@ function isSupabaseRequest(url) {
     url.hostname.endsWith('.supabase.in') ||
     url.pathname.includes('/rest/v1/') ||
     url.pathname.includes('/auth/v1/') ||
-    url.pathname.includes('/realtime/v1/')
+    url.pathname.includes('/realtime/v1/') ||
+    url.pathname.includes('/functions/v1/')
   );
 }
 
@@ -62,7 +63,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Never cache or intercept Supabase Auth, REST, or Realtime traffic
+  // Never cache or intercept Supabase Auth, REST, Edge Functions, or Realtime traffic
   if (isSupabaseRequest(url)) return;
 
   // Only handle same-origin static requests
@@ -160,5 +161,97 @@ self.addEventListener('fetch', (event) => {
         })
       );
     })
+  );
+});
+
+/* ----------------------------------------------------------------------------
+   Web Push Notification Display & Window Focus Handler (iOS Home Screen PWA)
+   ---------------------------------------------------------------------------- */
+
+self.addEventListener('push', (event) => {
+  let title = 'Cylo';
+  let body = 'Hay una actualización nueva en tu espacio compartido.';
+  let tag = 'cylo-push';
+  let targetUrl = './';
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        if (typeof parsed.title === 'string' && parsed.title.trim()) {
+          title = parsed.title.trim();
+        }
+        if (typeof parsed.body === 'string' && parsed.body.trim()) {
+          body = parsed.body.trim();
+        }
+        if (typeof parsed.tag === 'string' && parsed.tag.trim()) {
+          tag = parsed.tag.trim();
+        }
+        const rawUrl = parsed.url || parsed.data?.url;
+        if (typeof rawUrl === 'string' && rawUrl.trim()) {
+          targetUrl = rawUrl.trim();
+        }
+      }
+    } catch {
+      try {
+        const text = event.data.text();
+        if (text && text.trim()) {
+          body = text.trim();
+        }
+      } catch {
+        // Keep default Spanish fallback notification copy
+      }
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(title, {
+      body,
+      icon: './assets/icon-192.png',
+      badge: './assets/icon-192.png',
+      tag,
+      renotify: false,
+      data: { url: targetUrl },
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+
+  const rawUrl = event.notification?.data?.url || './';
+  const scopeBase = self.registration?.scope || self.location.href;
+  let resolvedUrl = scopeBase;
+  try {
+    resolvedUrl = new URL(rawUrl, scopeBase).href;
+  } catch {
+    resolvedUrl = scopeBase;
+  }
+
+  event.waitUntil(
+    (async () => {
+      const windowClients = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+
+      for (const client of windowClients) {
+        if (client.url.startsWith(scopeBase) && 'focus' in client) {
+          await client.focus();
+          return;
+        }
+      }
+
+      for (const client of windowClients) {
+        if ('focus' in client) {
+          await client.focus();
+          return;
+        }
+      }
+
+      if (self.clients.openWindow) {
+        await self.clients.openWindow(resolvedUrl);
+      }
+    })()
   );
 });

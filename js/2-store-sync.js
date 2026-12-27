@@ -7,11 +7,15 @@
 import {
   STORAGE_KEYS,
   DEFAULT_PROFILE,
+  DEFAULT_PUSH_PREFS,
   SEX_ACTIVITY_TAG_IDS,
   getEffectiveSupabaseConfig,
   isSupabaseConfigured,
+  isVapidConfigured,
+  urlBase64ToUint8Array,
   getTodayISO,
   addDaysISO,
+  formatSpanishShortDate,
   clamp,
 } from './1-config.js';
 import { computePredictions } from './3-prediction.js';
@@ -198,6 +202,55 @@ function clonePlain(obj) {
   return obj ? JSON.parse(JSON.stringify(obj)) : obj;
 }
 
+export function getPushEnvironment() {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return { isIOS: false, isStandalone: false, supported: false, permission: 'default' };
+  }
+  const ua = navigator.userAgent || '';
+  const isIOS =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isStandalone =
+    Boolean(window.matchMedia?.('(display-mode: standalone)').matches) ||
+    navigator.standalone === true;
+  const supported =
+    'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const permission = 'Notification' in window ? Notification.permission : 'default';
+  return { isIOS, isStandalone, supported, permission };
+}
+
+function arrayBufferToBase64Url(buffer) {
+  if (!buffer) return '';
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.byteLength; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function extractPushSubscriptionFields(sub) {
+  const json = typeof sub.toJSON === 'function' ? sub.toJSON() : null;
+  const endpoint = sub.endpoint || json?.endpoint || '';
+  const p256dh =
+    json?.keys?.p256dh ||
+    (typeof sub.getKey === 'function' ? arrayBufferToBase64Url(sub.getKey('p256dh')) : '');
+  const auth =
+    json?.keys?.auth ||
+    (typeof sub.getKey === 'function' ? arrayBufferToBase64Url(sub.getKey('auth')) : '');
+  return { endpoint, p256dh, auth };
+}
+
+function areApplicationServerKeysEqual(existingBuffer, expectedBytes) {
+  if (!existingBuffer || !expectedBytes) return true;
+  const existingBytes = new Uint8Array(existingBuffer);
+  if (existingBytes.byteLength !== expectedBytes.byteLength) return false;
+  for (let i = 0; i < expectedBytes.byteLength; i++) {
+    if (existingBytes[i] !== expectedBytes[i]) return false;
+  }
+  return true;
+}
+
 /* ----------------------------------------------------------------------------
    Custom Auth Error Classification (Revoked Refresh Token vs Network Failure)
    ---------------------------------------------------------------------------- */
@@ -349,6 +402,18 @@ export class CyloStore {
     this.wsHeartbeatTimer = null;
     this.wsReconnectTimer = null;
     this.wsReconnectAttempts = 0;
+
+    // Authoritative Web Push controller state (v4.0)
+    this.push = {
+      enabled: false,
+      prefs: { ...DEFAULT_PUSH_PREFS },
+      hasSubscription: false,
+      synced: false,
+      endpoint: '',
+      busy: false,
+      testing: false,
+      lastError: '',
+    };
 
     this.predictions = computePredictions({
       dailyLogsMap: this.dailyLogsMap,
@@ -539,6 +604,7 @@ export class CyloStore {
       this.persistLocal();
     }
 
+    this.restorePushPrefsLocal();
     this.recomputePredictions();
   }
 
@@ -624,6 +690,7 @@ export class CyloStore {
         await this.loadInitialSeed();
       }
       this.syncStatus = 'demo';
+      await this.reconcilePushSubscription({ syncRemote: false });
       this.emit();
       return;
     }
@@ -632,17 +699,20 @@ export class CyloStore {
     if (this.mode === 'supabase' && this.session) {
       if (!this.isOnline() || !isSupabaseConfigured()) {
         this.syncStatus = 'offline';
+        await this.reconcilePushSubscription({ syncRemote: false });
         this.emit();
         return;
       }
 
       // Render cached dataset right away, then sync in background
+      await this.reconcilePushSubscription({ syncRemote: false });
       this.syncStatus = 'syncing';
       this.emit();
       await this.syncNow({ reason: 'init' });
       return;
     }
 
+    await this.reconcilePushSubscription({ syncRemote: false });
     this.emit();
   }
 
@@ -880,6 +950,10 @@ export class CyloStore {
 
   handleRevokedSession(message) {
     this.disconnectRealtime();
+    this.clearPushSyncMetaLocal();
+    this.push.hasSubscription = false;
+    this.push.synced = false;
+    this.push.endpoint = '';
     // Preserve local dailyLogsMap, cycleOverridesMap, and offlineQueue so user never loses offline work!
     this.mode = null;
     this.session = null;
@@ -972,6 +1046,7 @@ export class CyloStore {
         }
 
         await this.persistLocal();
+        await this.reconcilePushSubscription({ syncRemote: true });
         this.ensureRealtimeConnected();
         this.emit();
 
@@ -1612,6 +1687,9 @@ export class CyloStore {
     this.disconnectRealtime();
     clearTimeout(this.syncDebounceTimer);
 
+    // Cleanly unlink active Web Push subscription and delete endpoint row before revoking JWT
+    await this.unlinkPushDevice({ silent: true, resetEnabled: true });
+
     if (this.mode === 'supabase' && this.session?.access_token && isSupabaseConfigured() && this.isOnline()) {
       try {
         const { url } = getEffectiveSupabaseConfig();
@@ -2157,7 +2235,15 @@ export class CyloStore {
 
     await this.persistLocal();
     this.emit();
-    await this.flushQueue();
+    const syncedOk = await this.flushQueue();
+
+    // Fire-and-forget partner Web Push alert once the log is persisted online
+    if (syncedOk && this.offlineQueue.length === 0) {
+      const partnerSummary = this.buildPartnerEventSummary(logDate, prevRecord, next);
+      if (partnerSummary) {
+        this.notifyPartnerPushEvent(partnerSummary);
+      }
+    }
   }
 
   async togglePeriodDate(logDate) {
@@ -2334,7 +2420,18 @@ export class CyloStore {
 
     await this.persistLocal();
     this.emit();
-    await this.flushQueue();
+    const syncedOk = await this.flushQueue();
+
+    if (syncedOk && this.offlineQueue.length === 0) {
+      if (addedDates.length > 0) {
+        this.notifyPartnerPushEvent(
+          addedDates.length === 1 ? 'Se registró inicio de periodo' : 'Fechas de periodo actualizadas'
+        );
+      } else if (removedDates.length > 0) {
+        this.notifyPartnerPushEvent('Fechas de periodo actualizadas');
+      }
+    }
+
     return changedCount;
   }
 
@@ -2455,6 +2552,598 @@ export class CyloStore {
         a.log_date.localeCompare(b.log_date)
       ),
     };
+  }
+
+  /* --------------------------------------------------------------------------
+     Authoritative Web Push Controller (VAPID + PostgREST + Edge Function)
+     -------------------------------------------------------------------------- */
+
+  restorePushPrefsLocal() {
+    const raw = readLocalJson(STORAGE_KEYS.PUSH_PREFS);
+    if (raw && typeof raw === 'object') {
+      this.push.enabled = Boolean(raw.enabled);
+      this.push.prefs = { ...DEFAULT_PUSH_PREFS, ...(raw.prefs || {}) };
+    } else {
+      this.push.enabled = false;
+      this.push.prefs = { ...DEFAULT_PUSH_PREFS };
+    }
+    this.push.hasSubscription = false;
+    this.push.synced = false;
+    this.push.endpoint = '';
+  }
+
+  persistPushPrefsLocal() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          STORAGE_KEYS.PUSH_PREFS,
+          JSON.stringify({
+            enabled: Boolean(this.push.enabled),
+            prefs: { ...this.push.prefs },
+          })
+        );
+      }
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+
+  savePushSyncMetaLocal(endpoint) {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          STORAGE_KEYS.PUSH_SYNC_META,
+          JSON.stringify({
+            endpoint,
+            userId: this.session?.user?.id || '',
+            spaceId: this.space?.id || '',
+            syncedAt: new Date().toISOString(),
+          })
+        );
+      }
+    } catch {
+      // Ignore storage write errors
+    }
+  }
+
+  clearPushSyncMetaLocal() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(STORAGE_KEYS.PUSH_SYNC_META);
+      }
+    } catch {
+      // Ignore storage cleanup errors
+    }
+  }
+
+  async getReadyServiceWorkerRegistration({ registerIfMissing = false } = {}) {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return null;
+    try {
+      let reg =
+        (await navigator.serviceWorker.getRegistration('./')) ||
+        (await navigator.serviceWorker.getRegistration());
+      if (!reg && registerIfMissing && typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
+        reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
+      }
+      if (!reg) return null;
+      if (reg.active) return reg;
+      return await navigator.serviceWorker.ready;
+    } catch {
+      return null;
+    }
+  }
+
+  async upsertPushSubscriptionRow(sub) {
+    if (this.mode !== 'supabase' || !this.session?.user?.id) {
+      throw new Error('Inicia sesión en tu cuenta de pareja para vincular avisos.');
+    }
+    if (!this.space?.id) {
+      await this.ensureSpaceResolved();
+    }
+
+    const { endpoint, p256dh, auth } = extractPushSubscriptionFields(sub);
+    if (!endpoint || !p256dh || !auth) {
+      throw new Error('El navegador no devolvió las llaves criptográficas de suscripción.');
+    }
+
+    const env = getPushEnvironment();
+    const deviceLabel = env.isIOS ? 'iPhone (Pantalla de Inicio)' : 'Navegador Web';
+
+    const rows = await this.supabaseRest('push_subscriptions?on_conflict=endpoint', {
+      method: 'POST',
+      headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+      body: JSON.stringify({
+        space_id: this.space.id,
+        user_id: this.session.user.id,
+        endpoint,
+        p256dh,
+        auth,
+        device_label: deviceLabel,
+        prefs: { ...this.push.prefs },
+      }),
+    });
+
+    if (Array.isArray(rows) && rows[0]?.prefs && typeof rows[0].prefs === 'object') {
+      this.push.prefs = { ...DEFAULT_PUSH_PREFS, ...rows[0].prefs, ...this.push.prefs };
+    }
+
+    this.savePushSyncMetaLocal(endpoint);
+    return endpoint;
+  }
+
+  /**
+   * Silently inspects existing PushSubscription without EVER requesting permission.
+   */
+  async reconcilePushSubscription({ syncRemote = true } = {}) {
+    const env = getPushEnvironment();
+    if (
+      !env.supported ||
+      (env.isIOS && !env.isStandalone) ||
+      env.permission !== 'granted' ||
+      !isVapidConfigured()
+    ) {
+      this.push.hasSubscription = false;
+      this.push.synced = false;
+      this.push.endpoint = '';
+      return;
+    }
+
+    const reg = await this.getReadyServiceWorkerRegistration({ registerIfMissing: false });
+    if (!reg || !reg.pushManager) {
+      this.push.hasSubscription = false;
+      this.push.synced = false;
+      this.push.endpoint = '';
+      return;
+    }
+
+    let sub = null;
+    try {
+      sub = await reg.pushManager.getSubscription();
+    } catch {
+      sub = null;
+    }
+
+    if (!sub) {
+      this.push.hasSubscription = false;
+      this.push.synced = false;
+      this.push.endpoint = '';
+      this.clearPushSyncMetaLocal();
+      return;
+    }
+
+    this.push.hasSubscription = true;
+    this.push.endpoint = sub.endpoint || '';
+
+    if (this.mode !== 'supabase' || !this.session?.user?.id || !this.space?.id) {
+      this.push.synced = false;
+      return;
+    }
+
+    // If user previously turned push off locally, clean up any lingering browser subscription
+    if (!this.push.enabled) {
+      await this.unlinkPushDevice({ silent: true, resetEnabled: false });
+      return;
+    }
+
+    if (!syncRemote || !this.isOnline()) {
+      const cached = readLocalJson(STORAGE_KEYS.PUSH_SYNC_META);
+      this.push.synced = Boolean(
+        cached &&
+          cached.endpoint === sub.endpoint &&
+          cached.userId === this.session.user.id &&
+          cached.spaceId === this.space.id
+      );
+      return;
+    }
+
+    try {
+      await this.upsertPushSubscriptionRow(sub);
+      this.push.synced = true;
+      this.push.lastError = '';
+      this.persistPushPrefsLocal();
+    } catch (err) {
+      console.warn('[CyloStore] Push subscription sync check deferred:', err?.message || err);
+      this.push.synced = false;
+    }
+  }
+
+  /**
+   * Must be invoked directly from a user tap/click handler so iOS Safari
+   * preserves transient user activation for Notification.requestPermission().
+   */
+  async enablePushNotifications() {
+    const env = getPushEnvironment();
+    if (env.isIOS && !env.isStandalone) {
+      return {
+        ok: false,
+        reason: 'home-screen',
+        message: 'Abre Cylo desde su icono en la Pantalla de Inicio para activar avisos.',
+      };
+    }
+    if (!env.supported) {
+      return {
+        ok: false,
+        reason: 'unsupported',
+        message: 'Este navegador no admite avisos Web Push.',
+      };
+    }
+    if (!isVapidConfigured()) {
+      return {
+        ok: false,
+        reason: 'unconfigured',
+        message: 'Configura primero la clave pública VAPID en js/1-config.js.',
+      };
+    }
+    if (this.mode !== 'supabase' || !this.session) {
+      return {
+        ok: false,
+        reason: 'auth-required',
+        message: 'Inicia sesión con tu cuenta privada para activar avisos reales.',
+      };
+    }
+    if (!this.isOnline()) {
+      return {
+        ok: false,
+        reason: 'offline',
+        message: 'Conéctate a internet para registrar los avisos de este dispositivo.',
+      };
+    }
+
+    // First async boundary MUST be Notification.requestPermission() on iOS Safari
+    let permission = Notification.permission;
+    if (permission === 'default') {
+      try {
+        permission = await Notification.requestPermission();
+      } catch {
+        permission = Notification.permission;
+      }
+    }
+
+    if (permission !== 'granted') {
+      this.push.hasSubscription = false;
+      this.push.synced = false;
+      this.emit();
+      return {
+        ok: false,
+        reason: permission === 'denied' ? 'blocked' : 'dismissed',
+        message:
+          permission === 'denied'
+            ? 'Avisos bloqueados en los ajustes del sistema'
+            : 'Permiso de notificaciones no concedido',
+      };
+    }
+
+    this.push.busy = true;
+    this.push.lastError = '';
+    this.push.enabled = true;
+    this.persistPushPrefsLocal();
+    this.emit();
+
+    try {
+      const { vapidPublicKey } = getEffectiveSupabaseConfig();
+      let applicationServerKey;
+      try {
+        applicationServerKey = urlBase64ToUint8Array(vapidPublicKey);
+      } catch {
+        throw new Error('La clave pública VAPID configurada no tiene un formato Base64 válido.');
+      }
+
+      const reg = await this.getReadyServiceWorkerRegistration({ registerIfMissing: true });
+      if (!reg || !reg.pushManager) {
+        throw new Error('El Service Worker aún no está activo. Recarga la app e intenta de nuevo.');
+      }
+
+      let sub = await reg.pushManager.getSubscription();
+      if (sub && !areApplicationServerKeysEqual(sub.options?.applicationServerKey, applicationServerKey)) {
+        try {
+          await sub.unsubscribe();
+        } catch {
+          // Ignore old subscription unsubscribe error
+        }
+        sub = null;
+      }
+
+      if (!sub) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey,
+        });
+      }
+
+      await this.ensureFreshToken();
+
+      try {
+        await this.upsertPushSubscriptionRow(sub);
+      } catch (upsertErr) {
+        const msg = String(upsertErr?.message || '');
+        // If an orphaned endpoint on this browser belonged to another user (RLS 403 / 42501), rotate subscription once
+        if (msg.includes('403') || msg.includes('42501')) {
+          await sub.unsubscribe();
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey,
+          });
+          await this.upsertPushSubscriptionRow(sub);
+        } else {
+          throw upsertErr;
+        }
+      }
+
+      this.push.hasSubscription = true;
+      this.push.synced = true;
+      this.push.endpoint = sub.endpoint || '';
+      this.push.lastError = '';
+      this.persistPushPrefsLocal();
+      return { ok: true, endpoint: this.push.endpoint };
+    } catch (err) {
+      const rawMsg = String(err?.message || '');
+      let friendlyMsg = 'No se pudo completar la suscripción push en este momento.';
+      if (rawMsg.includes('push_subscriptions') || rawMsg.includes('PGRST205') || rawMsg.includes('404')) {
+        friendlyMsg = 'Ejecuta primero 05_push_notifications.sql en Supabase para guardar suscripciones.';
+      } else if (rawMsg.includes('VAPID') || rawMsg.includes('applicationServerKey')) {
+        friendlyMsg = 'Verifica que la clave pública VAPID en js/1-config.js sea válida.';
+      } else if (rawMsg) {
+        friendlyMsg = rawMsg;
+      }
+
+      this.push.synced = false;
+      this.push.lastError = friendlyMsg;
+      return { ok: false, reason: 'error', message: friendlyMsg };
+    } finally {
+      this.push.busy = false;
+      this.emit();
+    }
+  }
+
+  async unlinkPushDevice({ silent = false, resetEnabled = true } = {}) {
+    let sub = null;
+    try {
+      const reg = await this.getReadyServiceWorkerRegistration({ registerIfMissing: false });
+      if (reg?.pushManager) {
+        sub = await reg.pushManager.getSubscription();
+      }
+    } catch {
+      sub = null;
+    }
+
+    const cached = readLocalJson(STORAGE_KEYS.PUSH_SYNC_META);
+    const endpoint = sub?.endpoint || this.push.endpoint || cached?.endpoint || '';
+    const userId = this.session?.user?.id || cached?.userId || '';
+
+    if (
+      endpoint &&
+      userId &&
+      this.mode === 'supabase' &&
+      this.session?.access_token &&
+      isSupabaseConfigured() &&
+      this.isOnline()
+    ) {
+      try {
+        await this.supabaseRest(
+          `push_subscriptions?endpoint=eq.${encodeURIComponent(endpoint)}&user_id=eq.${encodeURIComponent(userId)}`,
+          { method: 'DELETE' }
+        );
+      } catch (err) {
+        if (!silent) {
+          console.warn('[CyloStore] Remote push_subscriptions delete warning:', err?.message || err);
+        }
+      }
+    }
+
+    if (sub) {
+      try {
+        await sub.unsubscribe();
+      } catch {
+        // Ignore browser unsubscribe errors
+      }
+    }
+
+    this.clearPushSyncMetaLocal();
+    this.push.hasSubscription = false;
+    this.push.synced = false;
+    this.push.endpoint = '';
+    this.push.lastError = '';
+    if (resetEnabled) {
+      this.push.enabled = false;
+      this.persistPushPrefsLocal();
+    }
+  }
+
+  async disablePushNotifications() {
+    this.push.busy = true;
+    this.emit();
+    try {
+      await this.unlinkPushDevice({ silent: false, resetEnabled: true });
+      return { ok: true };
+    } finally {
+      this.push.busy = false;
+      this.emit();
+    }
+  }
+
+  async updatePushPreference(prefId, value) {
+    if (!(prefId in DEFAULT_PUSH_PREFS)) return;
+    this.push.prefs = {
+      ...this.push.prefs,
+      [prefId]: Boolean(value),
+    };
+    this.persistPushPrefsLocal();
+    this.emit();
+
+    if (
+      this.mode !== 'supabase' ||
+      !this.session?.user?.id ||
+      !this.push.hasSubscription ||
+      !this.push.endpoint ||
+      !this.isOnline()
+    ) {
+      return;
+    }
+
+    try {
+      await this.supabaseRest(
+        `push_subscriptions?endpoint=eq.${encodeURIComponent(this.push.endpoint)}&user_id=eq.${encodeURIComponent(this.session.user.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ prefs: { ...this.push.prefs } }),
+        }
+      );
+    } catch (err) {
+      console.warn('[CyloStore] Push prefs update deferred until next sync:', err?.message || err);
+    }
+  }
+
+  async invokePushEdgeFunction(payload, { silent = false } = {}) {
+    if (this.mode !== 'supabase' || !this.session?.access_token || !isSupabaseConfigured()) {
+      throw new Error('Inicia sesión en Supabase para usar avisos push.');
+    }
+
+    await this.ensureFreshToken();
+    const { url, publishableKey, pushFunctionName } = getEffectiveSupabaseConfig();
+    const res = await fetch(`${url}/functions/v1/${encodeURIComponent(pushFunctionName)}`, {
+      method: 'POST',
+      headers: {
+        apikey: publishableKey,
+        Authorization: `Bearer ${this.session.access_token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data?.ok === false) {
+      const error = new Error(data?.error || `HTTP ${res.status}`);
+      error.status = res.status;
+      error.payload = data;
+      if (!silent) throw error;
+      return null;
+    }
+    return data;
+  }
+
+  async sendTestPushNotification() {
+    if (
+      this.mode !== 'supabase' ||
+      !this.session ||
+      !isVapidConfigured() ||
+      !this.push.hasSubscription ||
+      !this.push.synced
+    ) {
+      return {
+        ok: false,
+        message: 'Activa y vincula primero la suscripción push en este dispositivo.',
+      };
+    }
+    if (!this.isOnline()) {
+      return {
+        ok: false,
+        message: 'Necesitas conexión a internet para enviar el aviso de prueba.',
+      };
+    }
+
+    this.push.testing = true;
+    this.emit();
+    try {
+      const res = await this.invokePushEdgeFunction({
+        action: 'test',
+        space_id: this.space?.id || null,
+      });
+      return {
+        ok: true,
+        sent: res?.sent || 1,
+        message: 'Aviso de prueba enviado',
+      };
+    } catch (err) {
+      const status = Number(err?.status || 0);
+      const rawMsg = String(err?.message || '');
+
+      if (status === 410 || (status === 404 && rawMsg.includes('No active push subscription'))) {
+        await this.unlinkPushDevice({ silent: true, resetEnabled: false });
+        this.push.lastError = 'El token de este dispositivo expiró. Toca arriba para vincularlo de nuevo.';
+        return {
+          ok: false,
+          message: 'La suscripción expiró. Toca para vincularla nuevamente.',
+        };
+      }
+
+      if (status === 404) {
+        return {
+          ok: false,
+          message: 'Despliega primero la función cylo-push en Supabase Dashboard.',
+        };
+      }
+
+      if (rawMsg.includes('VAPID')) {
+        return {
+          ok: false,
+          message: 'Faltan los secretos VAPID en la función cylo-push de Supabase.',
+        };
+      }
+
+      return {
+        ok: false,
+        message: 'No se pudo enviar el aviso de prueba. Verifica cylo-push en Supabase.',
+      };
+    } finally {
+      this.push.testing = false;
+      this.emit();
+    }
+  }
+
+  buildPartnerEventSummary(logDate, prevRecord, nextRecord) {
+    if (!nextRecord || this.isLogEmpty(nextRecord)) {
+      return prevRecord ? 'Se actualizó un registro en el calendario' : '';
+    }
+
+    const wasPeriod = Boolean(prevRecord?.is_period && prevRecord?.bleeding_type !== 'spotting');
+    const isNowPeriod = Boolean(nextRecord.is_period && nextRecord.bleeding_type === 'period');
+    if (!wasPeriod && isNowPeriod) {
+      return 'Se registró inicio de periodo';
+    }
+
+    if (nextRecord.bleeding_type === 'withdrawal' && prevRecord?.bleeding_type !== 'withdrawal') {
+      return 'Se registró sangrado por retirada';
+    }
+
+    if (nextRecord.bleeding_type === 'spotting' && prevRecord?.bleeding_type !== 'spotting') {
+      return 'Se registró manchado';
+    }
+
+    if (nextRecord.emergency_pill && !prevRecord?.emergency_pill) {
+      return 'Se registró pastilla de emergencia';
+    }
+
+    return logDate === getTodayISO()
+      ? 'Nuevo registro compartido hoy'
+      : `Registro compartido actualizado (${formatSpanishShortDate(logDate)})`;
+  }
+
+  notifyPartnerPushEvent(summary) {
+    if (
+      this.mode !== 'supabase' ||
+      !this.session?.access_token ||
+      !this.space?.id ||
+      !this.isOnline() ||
+      !isSupabaseConfigured() ||
+      !isVapidConfigured()
+    ) {
+      return;
+    }
+
+    void (async () => {
+      try {
+        await this.invokePushEdgeFunction(
+          {
+            action: 'partner_event',
+            space_id: this.space.id,
+            summary,
+          },
+          { silent: true }
+        );
+      } catch {
+        // Never block daily log saves or emit noisy errors when Edge Function is unreachable
+      }
+    })();
   }
 }
 

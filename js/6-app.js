@@ -18,6 +18,7 @@ import {
   SPANISH_MONTHS_SHORT,
   getEffectiveSupabaseConfig,
   isSupabaseConfigured,
+  isVapidConfigured,
   getTodayISO,
   addDaysISO,
   diffDaysISO,
@@ -30,10 +31,100 @@ import {
   escapeHTML,
   iconSvg,
 } from './1-config.js';
-import { store } from './2-store-sync.js';
+import { store, getPushEnvironment } from './2-store-sync.js';
 import { computeContraceptiveMeta, getDayInsight } from './3-prediction.js';
-import { CalendarController, renderIntimacyMarkerHtml } from './4-calendar.js';
+import {
+  CalendarController,
+  renderIntimacyMarkerHtml,
+  scrollWindowInstant,
+} from './4-calendar.js';
 import { SheetController } from './5-ui-sheets.js';
+
+/* ----------------------------------------------------------------------------
+   Cold-launch splash: runs once per page load (module evaluation), never on
+   tab switches or visibility changes. A hard timeout guarantees dismissal.
+   ---------------------------------------------------------------------------- */
+
+const SPLASH_HOLD_MS = 1500;
+const SPLASH_HOLD_REDUCED_MS = 650;
+const SPLASH_EXIT_MS = 420;
+const SPLASH_SAFETY_MS = 2800;
+
+function runLaunchSplash() {
+  const splashEl = document.getElementById('splashScreen');
+  const body = document.body;
+  if (!splashEl || splashEl.hidden) {
+    body.classList.remove('is-launching');
+    return;
+  }
+
+  const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const holdMs = reduceMotion ? SPLASH_HOLD_REDUCED_MS : SPLASH_HOLD_MS;
+  const exitMs = reduceMotion ? 350 : SPLASH_EXIT_MS;
+  let dismissed = false;
+  let removed = false;
+
+  const remove = () => {
+    if (removed) return;
+    removed = true;
+    splashEl.hidden = true;
+    splashEl.classList.remove('is-leaving');
+    body.classList.remove('is-settling');
+  };
+
+  const dismiss = () => {
+    if (dismissed) return;
+    dismissed = true;
+    body.classList.remove('is-launching');
+    body.classList.add('is-settling');
+    splashEl.classList.add('is-leaving');
+    // Timer-based removal (not transitionend) so a missed event can never strand it
+    setTimeout(remove, exitMs + 60);
+  };
+
+  setTimeout(dismiss, holdMs);
+  // Hard safety net: force the splash out regardless of timers/animation state
+  setTimeout(() => {
+    dismiss();
+    remove();
+  }, SPLASH_SAFETY_MS);
+}
+
+runLaunchSplash();
+
+/* ----------------------------------------------------------------------------
+   Web Push settings UI metadata (backed by authoritative store.push controller).
+   Stable hooks: #pushSettingsCard, #pushStatusPill, #pushToggleBtn,
+   #pushHelperText, #pushTestBtn, [data-push-pref], and the
+   'cylo:push-toggle' / 'cylo:push-test' / 'cylo:push-pref' window events.
+   ---------------------------------------------------------------------------- */
+
+const PUSH_PREF_DEFS = [
+  {
+    id: 'partner_updates',
+    label: 'Actividad de mi pareja',
+    desc: 'Cuando el otro registra un periodo o cambio',
+    defaultOn: true,
+  },
+  {
+    id: 'period_soon',
+    label: 'Próximo periodo',
+    desc: 'Aviso 2 días antes de la fecha estimada',
+    defaultOn: true,
+  },
+  {
+    id: 'fertile_ovulation',
+    label: 'Ventana fértil y ovulación',
+    desc: 'Inicio de días fértiles y día estimado',
+    defaultOn: false,
+  },
+  {
+    id: 'discreet_mode',
+    label: 'Modo discreto',
+    desc: 'Oculta detalles íntimos en la pantalla bloqueada',
+    defaultOn: true,
+  },
+];
 
 const FLOW_LABEL_MAP = Object.fromEntries(FLOW_OPTIONS.map((o) => [o.id, o.label]));
 const SYMPTOM_LABEL_MAP = Object.fromEntries(SYMPTOM_OPTIONS.map((o) => [o.id, o.label]));
@@ -162,22 +253,21 @@ class CyloApp {
       panel.hidden = !active;
     });
 
+    // Render + position synchronously in the same task as the panel swap, so
+    // the first painted frame is already in place (zero visible scroll travel).
     if (tabName === 'calendar') {
-      this.calendar.render();
-      if (options.jumpToday) {
-        requestAnimationFrame(() => this.calendar.scrollToToday(false));
-      } else {
-        this.calendar.flushPendingScroll();
-      }
+      if (options.jumpToday) this.calendar.subView = 'month';
+      this.calendar.render({ preserveScroll: false });
+      this.calendar.positionOnEnter();
     } else if (tabName === 'today') {
       this.renderToday();
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      scrollWindowInstant(0);
     } else if (tabName === 'insights') {
       this.renderInsights();
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      scrollWindowInstant(0);
     } else if (tabName === 'profile') {
       this.renderProfile();
-      window.scrollTo({ top: 0, behavior: 'auto' });
+      scrollWindowInstant(0);
     }
   }
 
@@ -1562,10 +1652,21 @@ class CyloApp {
         await store.saveProfile({ show_fertile_window: target.checked });
       } else if (target.id === 'toggleShowCycleDays') {
         await store.saveProfile({ show_cycle_days: target.checked });
+      } else if (target.dataset.pushPref) {
+        this.setPushPref(target.dataset.pushPref, target.checked);
       }
     });
 
     this.panels.profile.addEventListener('click', async (e) => {
+      if (e.target.closest('#pushToggleBtn')) {
+        await this.handlePushToggle();
+        return;
+      }
+
+      if (e.target.closest('#pushTestBtn')) {
+        await this.handlePushTest();
+        return;
+      }
       const stepBtn = e.target.closest('[data-step-field]');
       if (stepBtn) {
         const field = stepBtn.dataset.stepField;
@@ -1623,6 +1724,239 @@ class CyloApp {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     this.showToast('Respaldo JSON descargado', 'sync');
+  }
+
+  /* --------------------------------------------------------------------------
+     Web Push Settings Card (Single Authoritative Controller via store.push)
+     -------------------------------------------------------------------------- */
+
+  getPushStatusMeta() {
+    const env = getPushEnvironment();
+    const push = store.push;
+    const deviceLabel = env.isIOS ? 'este iPhone' : 'este dispositivo';
+
+    if (env.isIOS && !env.isStandalone) {
+      return {
+        status: 'home-screen',
+        pill: 'Solo desde Pantalla de Inicio',
+        button: 'Activar avisos en este iPhone',
+        buttonDisabled: true,
+        active: false,
+        helper:
+          'En iPhone, toca Compartir › Agregar a inicio y abre Cylo desde ese icono para activar avisos.',
+      };
+    }
+
+    if (!env.supported) {
+      return {
+        status: 'unsupported',
+        pill: 'No disponible',
+        button: `Activar avisos en ${deviceLabel}`,
+        buttonDisabled: true,
+        active: false,
+        helper:
+          'Este navegador no admite avisos Web Push. En iPhone requiere iOS 16.4+ desde la Pantalla de Inicio.',
+      };
+    }
+
+    if (!isVapidConfigured()) {
+      return {
+        status: 'unconfigured',
+        pill: 'Falta configurar clave VAPID',
+        button: `Activar avisos en ${deviceLabel}`,
+        buttonDisabled: true,
+        active: false,
+        helper:
+          'Pega tu clave pública VAPID en js/1-config.js y despliega la función cylo-push en Supabase para habilitar avisos reales.',
+      };
+    }
+
+    if (store.mode !== 'supabase' || !store.session) {
+      return {
+        status: 'demo',
+        pill: 'Requiere sesión en Supabase',
+        button: `Activar avisos en ${deviceLabel}`,
+        buttonDisabled: true,
+        active: false,
+        helper:
+          'Inicia sesión con tu cuenta privada de pareja para vincular los avisos de este dispositivo.',
+      };
+    }
+
+    if (env.permission === 'denied') {
+      return {
+        status: 'blocked',
+        pill: 'Bloqueados',
+        button: `Activar avisos en ${deviceLabel}`,
+        buttonDisabled: true,
+        active: false,
+        helper: 'Los avisos están bloqueados. Permítelos en Ajustes › Notificaciones › Cylo.',
+      };
+    }
+
+    if (push.busy) {
+      return {
+        status: 'pending',
+        pill: 'Vinculando suscripción…',
+        button: 'Procesando…',
+        buttonDisabled: true,
+        active: false,
+        helper: 'Registrando de forma segura este dispositivo en tu espacio compartido…',
+      };
+    }
+
+    if (env.permission === 'granted' && push.enabled && push.hasSubscription && push.synced) {
+      return {
+        status: 'active',
+        pill: `Activos en ${deviceLabel}`,
+        button: 'Desactivar en este dispositivo',
+        buttonDisabled: false,
+        active: true,
+        helper: 'Elige qué avisos quieres recibir. Puedes cambiarlo cuando quieras.',
+      };
+    }
+
+    if (push.enabled || push.lastError) {
+      return {
+        status: 'pending',
+        pill: 'Pendiente de suscripción',
+        button: `Vincular avisos en ${deviceLabel}`,
+        buttonDisabled: false,
+        active: false,
+        helper:
+          push.lastError ||
+          'Toca arriba para completar la suscripción Web Push de este dispositivo con Supabase.',
+      };
+    }
+
+    return {
+      status: 'off',
+      pill: 'Desactivados',
+      button: `Activar avisos en ${deviceLabel}`,
+      buttonDisabled: false,
+      active: false,
+      helper: env.isIOS
+        ? 'Funciona al abrir Cylo desde el icono de la Pantalla de Inicio.'
+        : 'Recibe avisos discretos del ciclo y de la actividad de tu pareja.',
+    };
+  }
+
+  renderPushCardHtml() {
+    const meta = this.getPushStatusMeta();
+    const push = store.push;
+    const prefsDisabled = !meta.active;
+    const prefRows = PUSH_PREF_DEFS.map((def) => {
+      const checked = Boolean(push.prefs[def.id]);
+      return `
+        <div class="settings-row push-pref-row${prefsDisabled ? ' is-disabled' : ''}">
+          <div class="settings-row-info">
+            <div class="settings-row-label">${escapeHTML(def.label)}</div>
+            <div class="settings-row-desc">${escapeHTML(def.desc)}</div>
+          </div>
+          <label class="ios-switch">
+            <input type="checkbox" data-push-pref="${def.id}" ${checked ? 'checked' : ''}
+              ${prefsDisabled ? 'disabled' : ''} aria-label="${escapeHTML(def.label)}" />
+            <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+          </label>
+        </div>
+      `;
+    }).join('');
+
+    const testDisabled = !meta.active || push.testing;
+    const testLabel = push.testing ? 'Enviando aviso…' : 'Enviar aviso de prueba';
+
+    return `
+      <section id="pushSettingsCard" class="surface-group push-card" data-push-status="${meta.status}"
+        aria-label="Avisos y notificaciones">
+        <div class="push-card-head">
+          <div class="push-card-status">
+            <span class="push-bell" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 16.5V11a6 6 0 1 1 12 0v5.5l1.5 2H4.5l1.5-2Z" />
+                <path d="M10 20.5a2.2 2.2 0 0 0 4 0" />
+              </svg>
+            </span>
+            <div class="push-card-copy">
+              <div class="settings-row-label">Avisos en este dispositivo</div>
+              <span id="pushStatusPill" class="push-status-pill" data-status="${meta.status}">
+                <span class="push-status-dot" aria-hidden="true"></span>${escapeHTML(meta.pill)}
+              </span>
+            </div>
+          </div>
+          <button type="button" id="pushToggleBtn"
+            class="btn ${meta.active ? 'btn-secondary' : 'btn-primary'} btn-full push-toggle-btn"
+            aria-pressed="${meta.active}" ${meta.buttonDisabled ? 'disabled' : ''}>
+            ${escapeHTML(meta.button)}
+          </button>
+          <p id="pushHelperText" class="push-helper">${escapeHTML(meta.helper)}</p>
+        </div>
+        <div class="push-prefs" role="group" aria-label="Tipos de aviso">
+          ${prefRows}
+        </div>
+        <div class="push-test-row" ${meta.active ? '' : 'hidden'}>
+          <button type="button" id="pushTestBtn" class="push-test-btn" ${testDisabled ? 'disabled' : ''}>
+            ${escapeHTML(testLabel)}
+          </button>
+        </div>
+      </section>
+    `;
+  }
+
+  refreshPushCard() {
+    const card = this.panels.profile.querySelector('#pushSettingsCard');
+    if (card) card.outerHTML = this.renderPushCardHtml();
+  }
+
+  async setPushPref(prefId, value) {
+    if (!(prefId in store.push.prefs)) return;
+    await store.updatePushPreference(prefId, Boolean(value));
+    window.dispatchEvent(
+      new CustomEvent('cylo:push-pref', { detail: { pref: prefId, value: Boolean(value) } })
+    );
+  }
+
+  async handlePushToggle() {
+    if (navigator.vibrate) navigator.vibrate(8);
+    const meta = this.getPushStatusMeta();
+
+    if (meta.active) {
+      await store.disablePushNotifications();
+      window.dispatchEvent(new CustomEvent('cylo:push-toggle', { detail: { enabled: false } }));
+      this.refreshPushCard();
+      this.showToast('Avisos desactivados en este dispositivo', 'neutral');
+      return;
+    }
+
+    if (meta.buttonDisabled) return;
+
+    const result = await store.enablePushNotifications();
+    if (result.ok) {
+      window.dispatchEvent(
+        new CustomEvent('cylo:push-toggle', {
+          detail: {
+            enabled: true,
+            endpoint: result.endpoint,
+            prefs: { ...store.push.prefs },
+          },
+        })
+      );
+      this.showToast('Avisos activados en este dispositivo', 'sync');
+    } else if (result.message) {
+      this.showToast(
+        result.message,
+        result.reason === 'blocked' || result.reason === 'dismissed' ? 'neutral' : 'amber'
+      );
+    }
+    this.refreshPushCard();
+  }
+
+  async handlePushTest() {
+    if (!this.getPushStatusMeta().active || store.push.testing) return;
+    window.dispatchEvent(new CustomEvent('cylo:push-test'));
+    const res = await store.sendTestPushNotification();
+    this.refreshPushCard();
+    this.showToast(res.message, res.ok ? 'sync' : 'amber');
   }
 
   renderProfile() {
@@ -1771,6 +2105,9 @@ class CyloApp {
             </label>
           </div>
         </section>
+
+        <p class="settings-group-title">Avisos y notificaciones</p>
+        ${this.renderPushCardHtml()}
 
         <p class="settings-group-title">Espacio compartido</p>
         <section class="surface-card" style="display:flex;flex-direction:column;gap:12px;" aria-label="Espacio compartido de pareja">
