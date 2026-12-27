@@ -18,6 +18,8 @@ import {
   getTodayISO,
   addDaysISO,
   diffDaysISO,
+  formatSpanishShortDate,
+  formatSpanishRange,
   clamp,
 } from './1-config.js';
 
@@ -1063,5 +1065,336 @@ export function computePredictions({
       ringProgress,
     },
     dateMeta,
+  };
+}
+
+/**
+ * Compute Flo-style Hero presentation, phase choreography, and pregnancy-chance
+ * context for ANY selected date (past, today, or future projected cycle).
+ */
+export function getDayInsight(
+  predictions,
+  targetDateIso = getTodayISO(),
+  dailyLogsMap = {},
+  profile = DEFAULT_PROFILE
+) {
+  const pred = predictions || computePredictions({ dailyLogsMap, profile });
+  const cfg = { ...DEFAULT_PROFILE, ...(profile || {}) };
+  const lutealPhase = clamp(
+    Number(cfg.luteal_phase_length) || PREDICTION_DEFAULTS.defaultLutealPhase,
+    10,
+    16
+  );
+
+  if (!pred.lastEpisode) {
+    return {
+      date: targetDateIso,
+      cycleDay: null,
+      phaseKey: 'follicular',
+      ambientPhase: 'follicular',
+      tone: 'period',
+      eyebrow: 'Ciclo',
+      value: 'Empieza hoy',
+      sizeMode: 'compact',
+      subline: 'Toca Registrar periodo',
+      ringProgress: 0.14,
+      isPeriodDay: false,
+      contextPill: {
+        type: 'empty',
+        label: 'Registra tu último periodo para comenzar',
+        tone: 'neutral',
+        showInfo: false,
+      },
+    };
+  }
+
+  const todayIso = pred.referenceDate || getTodayISO();
+  const meta = pred.dateMeta?.[targetDateIso] || null;
+  const log = dailyLogsMap?.[targetDateIso] || null;
+  const avgLen = pred.stats.avgCycleLength || PREDICTION_DEFAULTS.defaultCycleLength;
+  const avgPeriod = pred.stats.avgPeriodDuration || PREDICTION_DEFAULTS.defaultPeriodLength;
+
+  // Check if date falls before earliest recorded episode
+  const earliestStart = pred.episodes?.[0]?.startDate || pred.lastEpisode.startDate;
+  if (targetDateIso < earliestStart) {
+    return {
+      date: targetDateIso,
+      cycleDay: null,
+      phaseKey: 'follicular',
+      ambientPhase: 'follicular',
+      tone: 'follicular',
+      eyebrow: 'Historial',
+      value: formatSpanishShortDate(targetDateIso),
+      sizeMode: 'compact',
+      subline: 'Antes del primer registro',
+      ringProgress: 0.12,
+      isPeriodDay: false,
+      contextPill: {
+        type: 'pregnancy_chance',
+        level: 'low',
+        label: 'Sin registros en esta fecha',
+        tone: 'neutral',
+        showInfo: false,
+      },
+    };
+  }
+
+  // Locate cycle context (historical completed cycle vs active/future cycle)
+  let cycleStart = pred.lastEpisode.startDate;
+  let nextPeriodStart = pred.current.predictedStart;
+  let cycleLength = avgLen;
+  let prevCycleLength = pred.completedCycles?.length
+    ? pred.completedCycles[pred.completedCycles.length - 1].cycleLength
+    : null;
+  let ovulationDate = pred.current.ovulationDate;
+  let fertileStart = pred.current.fertileStart;
+  let fertileEnd = pred.current.fertileEnd;
+  let periodRangeEnd = pred.lastEpisode.endDate;
+  let cycleIndexFuture = 0;
+  let isHistorical = false;
+  let isAlteredCycle = Boolean(
+    pred.current.currentCycleHasEmergencyPill || pred.current.currentCycleHasWithdrawal
+  );
+
+  const histCycle = (pred.completedCycles || []).find(
+    (c) => targetDateIso >= c.startDate && targetDateIso <= c.endDate
+  );
+
+  if (histCycle) {
+    isHistorical = true;
+    cycleStart = histCycle.startDate;
+    nextPeriodStart = histCycle.nextStartDate;
+    cycleLength = histCycle.cycleLength;
+    prevCycleLength =
+      histCycle.index > 0 ? pred.completedCycles[histCycle.index - 1].cycleLength : null;
+    periodRangeEnd = histCycle.periodEndDate;
+    isAlteredCycle = Boolean(
+      histCycle.isAltered && (histCycle.hasEmergencyPill || histCycle.isWithdrawalEpisode)
+    );
+
+    const offsets = computeFertileWindowOffsets({
+      cycleLength: histCycle.cycleLength,
+      avgPeriodDuration: Math.min(histCycle.periodDuration || avgPeriod, avgPeriod),
+      lutealPhase,
+      isIrregularMode: pred.stats.isIrregularMode,
+      shortestValidCycle: pred.stats.shortestValidCycle,
+      longestValidCycle: pred.stats.longestValidCycle,
+    });
+    ovulationDate = addDaysISO(cycleStart, offsets.ovulationOffset);
+    fertileStart = addDaysISO(cycleStart, offsets.startOffset);
+    fertileEnd = addDaysISO(cycleStart, offsets.endOffset);
+  } else {
+    const daysFromAnchor = diffDaysISO(pred.lastEpisode.startDate, targetDateIso);
+    const activeLate = targetDateIso <= todayIso && targetDateIso >= pred.current.predictedStart;
+
+    if (!activeLate && daysFromAnchor >= avgLen) {
+      cycleIndexFuture = Math.floor(daysFromAnchor / avgLen);
+      cycleStart = addDaysISO(pred.lastEpisode.startDate, cycleIndexFuture * avgLen);
+      nextPeriodStart = addDaysISO(pred.lastEpisode.startDate, (cycleIndexFuture + 1) * avgLen);
+      ovulationDate = addDaysISO(pred.current.ovulationDate, cycleIndexFuture * avgLen);
+      fertileStart = addDaysISO(pred.current.fertileStart, cycleIndexFuture * avgLen);
+      fertileEnd = addDaysISO(pred.current.fertileEnd, cycleIndexFuture * avgLen);
+      periodRangeEnd = addDaysISO(cycleStart, avgPeriod - 1);
+      prevCycleLength = avgLen;
+      isAlteredCycle = false;
+    } else if (pred.current.ongoingProjectedDates?.length) {
+      periodRangeEnd =
+        pred.current.ongoingProjectedDates[pred.current.ongoingProjectedDates.length - 1];
+    }
+  }
+
+  const cycleDay = diffDaysISO(cycleStart, targetDateIso) + 1;
+  const isConfirmedPeriod = Boolean(
+    isPeriodBleedingEntry(log) && !isWithdrawalBleedingEntry(log)
+  );
+  const isProjectedPeriod = Boolean(
+    !isConfirmedPeriod &&
+      (meta?.isPredictedPeriod ||
+        (!isHistorical &&
+          cycleIndexFuture > 0 &&
+          cycleDay >= 1 &&
+          cycleDay <= avgPeriod))
+  );
+  const isPeriodDay = isConfirmedPeriod || isProjectedPeriod;
+
+  // 1. Period Day (confirmed or projected)
+  if (isPeriodDay) {
+    const periodDay = clamp(cycleDay, 1, 20);
+    const rangeEnd =
+      periodRangeEnd && periodRangeEnd > cycleStart
+        ? periodRangeEnd
+        : addDaysISO(cycleStart, avgPeriod - 1);
+    const subline =
+      cycleIndexFuture > 0
+        ? 'Periodo previsto'
+        : rangeEnd > cycleStart
+          ? formatSpanishRange(cycleStart, rangeEnd)
+          : 'Ciclo actual';
+
+    const showCycleDuration = periodDay === 1 && Number.isFinite(prevCycleLength) && prevCycleLength > 0;
+    return {
+      date: targetDateIso,
+      cycleDay,
+      phaseKey: 'menstrual',
+      ambientPhase: isAlteredCycle ? 'altered' : 'menstrual',
+      tone: isAlteredCycle ? 'amber' : 'period',
+      eyebrow: 'Periodo:',
+      value: `día ${periodDay}`,
+      sizeMode: 'hero',
+      subline,
+      ringProgress: clamp(periodDay / Math.max(avgPeriod, 1), 0.14, 1),
+      isPeriodDay: true,
+      contextPill: showCycleDuration
+        ? {
+            type: 'cycle_duration',
+            label: `El ciclo duró ${prevCycleLength} días`,
+            tone: 'period',
+            showInfo: false,
+          }
+        : {
+            type: 'pregnancy_chance',
+            level: 'low',
+            label: 'Baja probabilidad de embarazo',
+            tone: 'neutral',
+            showInfo: true,
+          },
+    };
+  }
+
+  // 2. Late Period (active cycle past predicted start with no logged period)
+  if (!isHistorical && cycleIndexFuture === 0 && nextPeriodStart && targetDateIso > nextPeriodStart) {
+    const delayDays = diffDaysISO(nextPeriodStart, targetDateIso);
+    const isOutsidePattern = Boolean(
+      pred.current.extendedRangeEnd && targetDateIso > pred.current.extendedRangeEnd
+    );
+    return {
+      date: targetDateIso,
+      cycleDay,
+      phaseKey: 'luteal',
+      ambientPhase: isOutsidePattern || isAlteredCycle ? 'altered' : 'luteal',
+      tone: isOutsidePattern || isAlteredCycle ? 'amber' : 'luteal',
+      eyebrow: 'Retraso estimado',
+      value: `+${delayDays} ${delayDays === 1 ? 'día' : 'días'}`,
+      sizeMode: 'hero',
+      subline: `Previsto ${formatSpanishShortDate(nextPeriodStart)}`,
+      ringProgress: 1,
+      isPeriodDay: false,
+      contextPill: {
+        type: 'pregnancy_chance',
+        level: 'low',
+        label: 'Baja probabilidad de embarazo',
+        tone: 'neutral',
+        showInfo: true,
+      },
+    };
+  }
+
+  // 3. Predicted Ovulation Day
+  if (ovulationDate && (targetDateIso === ovulationDate || meta?.isOvulation)) {
+    return {
+      date: targetDateIso,
+      cycleDay,
+      phaseKey: 'ovulation',
+      ambientPhase: isAlteredCycle ? 'altered' : 'ovulation',
+      tone: 'fertile',
+      eyebrow: 'Predicción: día de',
+      value: 'ovulación',
+      sizeMode: 'compact',
+      subline: formatSpanishShortDate(targetDateIso),
+      ringProgress: clamp(cycleDay / Math.max(cycleLength, 1), 0.12, 1),
+      isPeriodDay: false,
+      contextPill: {
+        type: 'pregnancy_chance',
+        level: 'high',
+        label: 'Alta probabilidad de quedar embarazada',
+        tone: 'fertile',
+        showInfo: true,
+      },
+    };
+  }
+
+  // 4. Fertile Window (non-ovulation day)
+  const inFertile = Boolean(
+    meta?.isFertile || (fertileStart && fertileEnd && targetDateIso >= fertileStart && targetDateIso <= fertileEnd)
+  );
+  if (inFertile && ovulationDate) {
+    const daysToOv = diffDaysISO(targetDateIso, ovulationDate);
+    const isHighChance = daysToOv >= 0 && daysToOv <= 2;
+    return {
+      date: targetDateIso,
+      cycleDay,
+      phaseKey: 'fertile',
+      ambientPhase: isAlteredCycle ? 'altered' : 'fertile',
+      tone: 'fertile',
+      eyebrow: 'Ventana fértil',
+      value:
+        daysToOv > 0
+          ? `Ovulación en ${daysToOv} ${daysToOv === 1 ? 'día' : 'días'}`
+          : 'Día fértil',
+      sizeMode: daysToOv > 0 ? 'medium' : 'compact',
+      subline: `Aprox. ${formatSpanishShortDate(ovulationDate)}`,
+      ringProgress: clamp(cycleDay / Math.max(cycleLength, 1), 0.12, 1),
+      isPeriodDay: false,
+      contextPill: {
+        type: 'pregnancy_chance',
+        level: isHighChance ? 'high' : 'medium',
+        label: isHighChance
+          ? 'Alta probabilidad de quedar embarazada'
+          : 'Probabilidad media de embarazo',
+        tone: 'fertile',
+        showInfo: true,
+      },
+    };
+  }
+
+  // 5. Follicular (pre-ovulation)
+  if (ovulationDate && targetDateIso < ovulationDate) {
+    const daysToOv = Math.max(1, diffDaysISO(targetDateIso, ovulationDate));
+    return {
+      date: targetDateIso,
+      cycleDay,
+      phaseKey: 'follicular',
+      ambientPhase: isAlteredCycle ? 'altered' : 'follicular',
+      tone: 'follicular',
+      eyebrow: 'Ovulación en',
+      value: `${daysToOv} ${daysToOv === 1 ? 'día' : 'días'}`,
+      sizeMode: 'hero',
+      subline: `Aprox. ${formatSpanishShortDate(ovulationDate)}`,
+      ringProgress: clamp(cycleDay / Math.max(cycleLength, 1), 0.08, 1),
+      isPeriodDay: false,
+      contextPill: {
+        type: 'pregnancy_chance',
+        level: 'low',
+        label: 'Baja probabilidad de embarazo',
+        tone: 'neutral',
+        showInfo: true,
+      },
+    };
+  }
+
+  // 6. Luteal (post-ovulation countdown to next period)
+  const daysToNext = nextPeriodStart ? Math.max(0, diffDaysISO(targetDateIso, nextPeriodStart)) : 0;
+  return {
+    date: targetDateIso,
+    cycleDay,
+    phaseKey: 'luteal',
+    ambientPhase: isAlteredCycle ? 'altered' : 'luteal',
+    tone: isAlteredCycle ? 'amber' : 'luteal',
+    eyebrow: 'Próximo periodo',
+    value:
+      daysToNext === 0
+        ? 'Hoy'
+        : `En ${daysToNext} ${daysToNext === 1 ? 'día' : 'días'}`,
+    sizeMode: 'hero',
+    subline: nextPeriodStart ? `Aprox. ${formatSpanishShortDate(nextPeriodStart)}` : '',
+    ringProgress: clamp(cycleDay / Math.max(cycleLength, 1), 0.1, 1),
+    isPeriodDay: false,
+    contextPill: {
+      type: 'pregnancy_chance',
+      level: 'low',
+      label: 'Baja probabilidad de embarazo',
+      tone: 'neutral',
+      showInfo: true,
+    },
   };
 }

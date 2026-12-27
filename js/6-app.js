@@ -1,13 +1,15 @@
 /* ============================================================================
-   Cylo Application Bootstrap, Router, Today View, Analytics Charts & Profile
-   v2.0: 1-Tap "Me llego hoy (Dia 1)", Double-Band EWMA & P10-P90 Ranges,
-   Copper IUD Timeline & SVG Milestone, Live Walk-Forward Accuracy & Patterns
+   Cylo Application Bootstrap, Router, Vibrant Phase-Colored Today View,
+   Swipeable Week Strip, Flo-Style Period Editor, Tactile Sheets,
+   Analytics Double-Band & Accuracy Cards, and Profile (v3.0)
    ============================================================================ */
 
 import {
   STORAGE_KEYS,
   FLOW_OPTIONS,
   INTIMACY_LABELS,
+  INTIMACY_TAG_LABELS,
+  DESIRE_TAG_IDS,
   SYMPTOM_OPTIONS,
   MOOD_OPTIONS,
   HEALTH_TAG_OPTIONS,
@@ -18,6 +20,7 @@ import {
   isSupabaseConfigured,
   getTodayISO,
   addDaysISO,
+  diffDaysISO,
   getWeekdayUTC,
   formatSpanishLongDate,
   formatSpanishShortDate,
@@ -28,14 +31,15 @@ import {
   iconSvg,
 } from './1-config.js';
 import { store } from './2-store-sync.js';
-import { computeContraceptiveMeta } from './3-prediction.js';
-import { CalendarController } from './4-calendar.js';
+import { computeContraceptiveMeta, getDayInsight } from './3-prediction.js';
+import { CalendarController, renderIntimacyMarkerHtml } from './4-calendar.js';
 import { SheetController } from './5-ui-sheets.js';
 
 const FLOW_LABEL_MAP = Object.fromEntries(FLOW_OPTIONS.map((o) => [o.id, o.label]));
 const SYMPTOM_LABEL_MAP = Object.fromEntries(SYMPTOM_OPTIONS.map((o) => [o.id, o.label]));
 const MOOD_LABEL_MAP = Object.fromEntries(MOOD_OPTIONS.map((o) => [o.id, o.label]));
 const HEALTH_LABEL_MAP = Object.fromEntries(HEALTH_TAG_OPTIONS.map((o) => [o.id, o.label]));
+const DESIRE_SET = new Set(DESIRE_TAG_IDS);
 
 function getMilestoneChartLabel(method) {
   switch (method) {
@@ -53,9 +57,23 @@ function getMilestoneChartLabel(method) {
   }
 }
 
+function formatTopHeaderDate(iso, todayIso) {
+  const short = formatSpanishShortDate(iso);
+  const long = formatSpanishLongDate(iso);
+  const sameYear = iso.slice(0, 4) === todayIso.slice(0, 4);
+  if (sameYear) {
+    return { long, short };
+  }
+  const yr = iso.slice(0, 4);
+  return { long: `${short}. ${yr}`, short: `${short}. ${yr}` };
+}
+
 class CyloApp {
   constructor() {
     this.activeTab = 'today'; // 'today' | 'calendar' | 'insights' | 'profile'
+    this.selectedDate = getTodayISO();
+    this.weekOffset = 0; // 0 = week containing today; -1 = prev week; +1 = next week
+    this.weekSwipeSuppressClick = false;
     this.selectedChartIndex = null;
     this.toastTimer = null;
 
@@ -74,6 +92,7 @@ class CyloApp {
     this.sheet = new SheetController(document.getElementById('sheetRoot'));
     this.calendar = new CalendarController(this.panels.calendar, {
       onSelectDay: (dateIso) => this.sheet.openDaySheet(dateIso),
+      onOpenPeriodEditor: (dateIso) => this.sheet.openPeriodCalendarEditor(dateIso),
     });
 
     this.bindGlobalControls();
@@ -144,11 +163,7 @@ class CyloApp {
     });
 
     if (tabName === 'calendar') {
-      if (options.editPeriod) {
-        this.calendar.setEditMode(true);
-      } else {
-        this.calendar.render();
-      }
+      this.calendar.render();
       if (options.jumpToday) {
         requestAnimationFrame(() => this.calendar.scrollToToday(false));
       } else {
@@ -176,7 +191,13 @@ class CyloApp {
       return;
     }
 
-    document.body.dataset.phase = store.predictions.current.phaseKey || 'follicular';
+    const insight = getDayInsight(
+      store.predictions,
+      this.selectedDate,
+      store.dailyLogsMap,
+      store.profile
+    );
+    document.body.dataset.phase = insight.ambientPhase || 'follicular';
 
     if (this.activeTab === 'today') this.renderToday();
     else if (this.activeTab === 'calendar') this.calendar.render();
@@ -225,6 +246,8 @@ class CyloApp {
       try {
         await store.signInWithPassword(email, password);
         document.getElementById('loginPassword').value = '';
+        this.selectedDate = getTodayISO();
+        this.weekOffset = 0;
         this.switchTab('today');
         this.showToast('Sesión iniciada en tu espacio compartido', 'sync');
       } catch (err) {
@@ -238,6 +261,8 @@ class CyloApp {
 
     document.getElementById('enterDemoBtn').addEventListener('click', async () => {
       const { seedLoaded } = await store.enterDemoMode();
+      this.selectedDate = getTodayISO();
+      this.weekOffset = 0;
       this.switchTab('today');
       this.showToast(
         seedLoaded
@@ -266,42 +291,181 @@ class CyloApp {
   }
 
   /* --------------------------------------------------------------------------
-     TAB 1: HOY (TODAY VIEW)
+     TAB 1: HOY (ALIVE PHASE HERO + SWIPEABLE WEEK STRIP + 4 TACTILE ACTIONS)
      -------------------------------------------------------------------------- */
 
+  stepWeek(deltaWeeks) {
+    const todayIso = getTodayISO();
+    this.weekOffset = clamp(this.weekOffset + deltaWeeks, -104, 52);
+
+    // Keep same weekday selected in target week (or snap cleanly to today when landing on week 0)
+    const todayWeekday = getWeekdayUTC(todayIso);
+    const currentWeekStart = addDaysISO(todayIso, -todayWeekday + this.weekOffset * 7);
+    if (this.weekOffset === 0) {
+      this.selectedDate = todayIso;
+    } else {
+      const prevWeekday = getWeekdayUTC(this.selectedDate);
+      this.selectedDate = addDaysISO(currentWeekStart, prevWeekday);
+    }
+
+    this.renderToday({ slideDirection: deltaWeeks });
+  }
+
+  returnToToday() {
+    const todayIso = getTodayISO();
+    const prevOffset = this.weekOffset;
+    this.selectedDate = todayIso;
+    this.weekOffset = 0;
+    this.renderToday({ slideDirection: prevOffset === 0 ? 0 : prevOffset > 0 ? -1 : 1 });
+  }
+
   bindTodayEvents() {
-    this.panels.today.addEventListener('click', async (e) => {
+    this.panels.today.addEventListener('click', (e) => {
+      if (this.weekSwipeSuppressClick) {
+        this.weekSwipeSuppressClick = false;
+        return;
+      }
+
+      if (e.target.closest('[data-action="return-today"]')) {
+        if (navigator.vibrate) navigator.vibrate(8);
+        this.returnToToday();
+        return;
+      }
+
+      const weekStepBtn = e.target.closest('[data-week-step]');
+      if (weekStepBtn) {
+        this.stepWeek(Number(weekStepBtn.dataset.weekStep));
+        return;
+      }
+
       if (e.target.closest('[data-action="open-calendar-today"]')) {
         this.switchTab('calendar', { jumpToday: true });
         return;
       }
 
-      if (e.target.closest('[data-action="mark-period-today"]')) {
-        if (navigator.vibrate) navigator.vibrate(12);
-        await store.markPeriodDayOne(getTodayISO());
-        this.showToast('Día 1 registrado · Periodo proyectado automáticamente', 'sync');
+      if (e.target.closest('[data-action="open-chance-info"]')) {
+        const insight = getDayInsight(
+          store.predictions,
+          this.selectedDate,
+          store.dailyLogsMap,
+          store.profile
+        );
+        this.sheet.openChanceInfoSheet(insight, store.predictions.contraceptiveMeta);
         return;
       }
 
-      if (e.target.closest('[data-action="quick-edit-period"]')) {
-        this.sheet.openPeriodQuickSheet({
-          onOpenCalendarEdit: () =>
-            this.switchTab('calendar', { editPeriod: true, jumpToday: true }),
-        });
+      if (e.target.closest('[data-action="open-period-editor"]')) {
+        this.sheet.openPeriodCalendarEditor(this.selectedDate);
         return;
       }
 
-      const quickSheet = e.target.closest('[data-quick-sheet]');
-      if (quickSheet) {
-        this.sheet.openDaySheet(getTodayISO(), quickSheet.dataset.quickSheet);
+      if (e.target.closest('[data-action="open-symptoms-sheet"]')) {
+        this.sheet.openSymptomsSheet(this.selectedDate);
+        return;
+      }
+
+      if (e.target.closest('[data-action="open-sex-sheet"]')) {
+        this.sheet.openSexSheet(this.selectedDate);
+        return;
+      }
+
+      const reviewTrigger = e.target.closest('[data-action="open-review-sheet"]');
+      if (reviewTrigger) {
+        this.sheet.openDaySheet(this.selectedDate, reviewTrigger.dataset.focusSection || null);
         return;
       }
 
       const stripDay = e.target.closest('[data-strip-date]');
       if (stripDay) {
-        this.sheet.openDaySheet(stripDay.dataset.stripDate);
+        const dateIso = stripDay.dataset.stripDate;
+        if (dateIso && dateIso !== this.selectedDate) {
+          if (navigator.vibrate) navigator.vibrate(6);
+          this.selectedDate = dateIso;
+          // Keep weekOffset synchronized with selectedDate
+          const todayIso = getTodayISO();
+          const todayWeekStart = addDaysISO(todayIso, -getWeekdayUTC(todayIso));
+          const selWeekStart = addDaysISO(dateIso, -getWeekdayUTC(dateIso));
+          this.weekOffset = Math.round(diffDaysISO(todayWeekStart, selWeekStart) / 7);
+          this.renderToday();
+        } else if (dateIso === this.selectedDate) {
+          // Tapping the already-selected day opens its full Review sheet
+          this.sheet.openDaySheet(dateIso);
+        }
       }
     });
+
+    // Natural 1:1 horizontal pointer swipe on the top week strip
+    let swiping = false;
+    let swipeLocked = false;
+    let swipePointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let lastDx = 0;
+    let startTime = 0;
+
+    this.panels.today.addEventListener('pointerdown', (e) => {
+      const viewport = e.target.closest('#weekStripViewport');
+      if (!viewport || e.button > 0) return;
+      swiping = true;
+      swipeLocked = false;
+      swipePointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      lastDx = 0;
+      startTime = performance.now();
+    });
+
+    this.panels.today.addEventListener('pointermove', (e) => {
+      if (!swiping || e.pointerId !== swipePointerId) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+
+      if (!swipeLocked) {
+        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+          swiping = false;
+          return;
+        }
+        if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          swipeLocked = true;
+          const track = this.panels.today.querySelector('#weekStripTrack');
+          if (track) track.classList.add('is-swiping');
+        }
+      }
+
+      if (swipeLocked) {
+        lastDx = clamp(dx, -140, 140);
+        const track = this.panels.today.querySelector('#weekStripTrack');
+        if (track) track.style.transform = `translateX(${lastDx}px)`;
+      }
+    });
+
+    const endSwipe = (e) => {
+      if (!swiping || e.pointerId !== swipePointerId) return;
+      swiping = false;
+
+      const track = this.panels.today.querySelector('#weekStripTrack');
+      if (track) {
+        track.classList.remove('is-swiping');
+        track.style.transform = '';
+      }
+
+      if (!swipeLocked) return;
+      swipeLocked = false;
+
+      const elapsed = Math.max(1, performance.now() - startTime);
+      const velocity = Math.abs(lastDx) / elapsed;
+      if (Math.abs(lastDx) >= 44 || velocity >= 0.36) {
+        this.weekSwipeSuppressClick = true;
+        setTimeout(() => {
+          this.weekSwipeSuppressClick = false;
+        }, 120);
+        // Swipe left (dx < 0) = next week (+1); swipe right (dx > 0) = prev week (-1)
+        this.stepWeek(lastDx < 0 ? 1 : -1);
+      }
+    };
+
+    this.panels.today.addEventListener('pointerup', endSwipe);
+    this.panels.today.addEventListener('pointercancel', endSwipe);
   }
 
   getSyncBadgeMeta() {
@@ -382,22 +546,31 @@ class CyloApp {
     `;
   }
 
-  renderToday() {
+  renderToday({ slideDirection = 0 } = {}) {
     const todayIso = getTodayISO();
+    const selectedIso = this.selectedDate || todayIso;
+    const isViewingToday = selectedIso === todayIso && this.weekOffset === 0;
+
     const pred = store.predictions;
-    const { current, stats, dateMeta, contraceptiveMeta } = pred;
-    const todayLog = store.dailyLogsMap[todayIso] || null;
+    const { current, dateMeta, contraceptiveMeta } = pred;
+    const insight = getDayInsight(pred, selectedIso, store.dailyLogsMap, store.profile);
+    const selectedLog = store.dailyLogsMap[selectedIso] || null;
     const syncMeta = this.getSyncBadgeMeta();
 
-    // Build 7-day calendar week Sun (D) .. Sat (S) containing todayIso
+    // Update alive ambient aurora phase smoothly for the selected date
+    document.body.dataset.phase = insight.ambientPhase || 'follicular';
+
+    // Build visible 7-day calendar week Sun (D) .. Sat (S) for current weekOffset
     const todayWeekday = getWeekdayUTC(todayIso);
-    const weekStartIso = addDaysISO(todayIso, -todayWeekday);
+    const weekStartIso = addDaysISO(todayIso, -todayWeekday + this.weekOffset * 7);
+
     const weekDaysHtml = Array.from({ length: 7 }, (_, idx) => {
       const iso = addDaysISO(weekStartIso, idx);
       const dayNum = Number(iso.slice(8, 10));
       const meta = dateMeta[iso];
       const log = store.dailyLogsMap[iso];
       const isToday = iso === todayIso;
+      const isSelected = iso === selectedIso;
 
       const isSpotting = Boolean(
         meta?.isSpotting ||
@@ -429,8 +602,9 @@ class CyloApp {
       if (isSpotting) {
         markers.push('<span class="marker-dot is-spotting"></span>');
       }
-      if (log?.intimacy_type) {
-        markers.push(`<span class="marker-heart">${iconSvg('heart-filled', 9)}</span>`);
+      const intimacyHtml = renderIntimacyMarkerHtml(log);
+      if (intimacyHtml) {
+        markers.push(intimacyHtml);
       }
       if (log?.emergency_pill) {
         markers.push('<span class="marker-dot is-pill"></span>');
@@ -451,7 +625,9 @@ class CyloApp {
       }
 
       return `
-        <button type="button" class="week-day-btn${isToday ? ' is-today' : ''}" data-strip-date="${iso}"
+        <button type="button" class="week-day-btn${isToday ? ' is-today' : ''}${
+          isSelected ? ' is-selected' : ''
+        }" data-strip-date="${iso}" aria-pressed="${isSelected}"
           aria-label="${formatSpanishLongDate(iso)}${isToday ? ' (hoy)' : ''}">
           <span class="week-day-letter">${SPANISH_WEEKDAYS_SHORT[idx]}</span>
           <span class="${circleCls.join(' ')}">${dayNum}</span>
@@ -460,153 +636,163 @@ class CyloApp {
       `;
     }).join('');
 
-    // Hero Ring calculation & strictly uncluttered 3-line interior
-    const radius = 116;
+    // Restrained single-rim hero orb geometry (ring sits on the orb perimeter)
+    const radius = 131;
     const circumference = 2 * Math.PI * radius;
-    const progress = clamp(current.ringProgress || 0.14, 0.08, 1);
+    const progress = clamp(insight.ringProgress || 0.14, 0.08, 1);
     const dashOffset = circumference * (1 - progress);
     const angleRad = progress * Math.PI * 2;
     const beadX = 134 + radius * Math.cos(angleRad);
     const beadY = 134 + radius * Math.sin(angleRad);
 
-    let ringTone = current.phaseTone;
-    if (
-      current.delayStatus === 'outside_pattern' ||
-      current.currentCycleHasEmergencyPill ||
-      current.currentCycleHasWithdrawal
-    ) {
-      ringTone = 'amber';
-    }
+    const ringTone = insight.tone || 'period';
+    const strokeGradMap = {
+      period: 'ringGradPeriod',
+      fertile: 'ringGradFertile',
+      follicular: 'ringGradFollicular',
+      luteal: 'ringGradLuteal',
+      amber: 'ringGradAmber',
+    };
+    const sphereFillMap = {
+      period: 'sphereFillPeriod',
+      fertile: 'sphereFillFertile',
+      follicular: 'sphereFillFollicular',
+      luteal: 'sphereFillLuteal',
+      amber: 'sphereFillAmber',
+    };
+    const beadFillMap = {
+      period: '#FF7AA8',
+      fertile: '#38F6EC',
+      follicular: '#F472B6',
+      luteal: '#FB7185',
+      amber: '#FCD34D',
+    };
 
-    const strokeGradId =
-      ringTone === 'fertile'
-        ? 'ringGradFertile'
-        : ringTone === 'amber'
-          ? 'ringGradAmber'
-          : 'ringGradPeriod';
-    const beadFill =
-      ringTone === 'fertile' ? '#5EEAD4' : ringTone === 'amber' ? '#FCD34D' : '#FF8AA8';
+    const strokeGradId = strokeGradMap[ringTone] || 'ringGradPeriod';
+    const sphereFillId = sphereFillMap[ringTone] || 'sphereFillPeriod';
+    const beadFill = beadFillMap[ringTone] || '#FF8AA8';
 
-    let heroEyebrow = '';
-    let heroValue = '';
-    let heroCompact = false;
-    let heroDateLine = '';
-    let heroPhaseLabel = pred.lastEpisode ? current.phaseLabel : 'Sin registros';
-    let heroContextText = '';
-    let heroSubRangeText = '';
-
-    if (!pred.lastEpisode) {
-      heroEyebrow = 'Ciclo';
-      heroValue = 'Empieza hoy';
-      heroCompact = true;
-      heroDateLine = 'Marca tu Día 1 abajo';
-      heroContextText = 'Registra el inicio de tu periodo para calibrar predicciones';
-    } else if (current.isInActivePeriod) {
-      heroEyebrow = 'Periodo';
-      heroValue = `Día ${current.activePeriodDay}`;
-      const periodEndIso =
-        current.ongoingProjectedDates.length > 0
-          ? current.ongoingProjectedDates[current.ongoingProjectedDates.length - 1]
-          : pred.lastEpisode.endDate;
-      heroDateLine =
-        periodEndIso > pred.lastEpisode.startDate
-          ? formatSpanishRange(pred.lastEpisode.startDate, periodEndIso)
-          : formatSpanishShortDate(pred.lastEpisode.startDate);
-      if (current.predictedStart) {
-        const nextLabel = `Próximo aprox. ${formatSpanishShortDate(current.predictedStart)}`;
-        heroContextText = current.activePeriodConfirmed
-          ? nextLabel
-          : `Estimado · ${nextLabel}`;
-        heroSubRangeText = `Tendencia: ${formatSpanishRange(current.recentWindowStart, current.recentWindowEnd)} · P10–P90: ${formatSpanishRange(current.extendedRangeStart, current.extendedRangeEnd)}`;
-      } else {
-        heroContextText = `Duración habitual: ${stats.avgPeriodDuration} días`;
-      }
-    } else if (current.delayStatus === 'within_recent_trend') {
-      heroEyebrow = 'Tendencia';
-      heroValue = `+${current.delayDays} ${current.delayDays === 1 ? 'día' : 'días'}`;
-      heroDateLine = `Central ${formatSpanishShortDate(current.predictedStart)}`;
-      heroContextText = `Dentro de tendencia reciente (${formatSpanishRange(current.recentWindowStart, current.recentWindowEnd)})`;
-      heroSubRangeText = `Rango extendido P10–P90 hasta ${formatSpanishShortDate(current.extendedRangeEnd)}`;
-    } else if (current.delayStatus === 'within_extended_range') {
-      heroEyebrow = 'Variación';
-      heroValue = `+${current.delayDays} ${current.delayDays === 1 ? 'día' : 'días'}`;
-      heroDateLine = `Central ${formatSpanishShortDate(current.predictedStart)}`;
-      heroContextText = `Dentro de rango extendido P10–P90 (${formatSpanishRange(current.extendedRangeStart, current.extendedRangeEnd)})`;
-    } else if (current.delayStatus === 'outside_pattern') {
-      heroEyebrow = 'Retraso';
-      heroValue = `+${current.delayDays} ${current.delayDays === 1 ? 'día' : 'días'}`;
-      heroDateLine = `Previsto ${formatSpanishShortDate(current.predictedStart)}`;
-      heroContextText = `Retraso fuera de patrón (> P90 · ${formatSpanishShortDate(current.extendedRangeEnd)})`;
-    } else if (current.daysUntilNext === 0) {
-      heroEyebrow = 'Próximo periodo';
-      heroValue = 'Hoy';
-      heroDateLine = `Aprox. ${formatSpanishShortDate(current.predictedStart)}`;
-      heroContextText = `Tendencia reciente: ${formatSpanishRange(current.recentWindowStart, current.recentWindowEnd)}`;
-      heroSubRangeText = `Rango P10–P90: ${formatSpanishRange(current.extendedRangeStart, current.extendedRangeEnd)}`;
-    } else {
-      heroEyebrow = 'Próximo periodo';
-      heroValue = `En ${current.daysUntilNext} ${current.daysUntilNext === 1 ? 'día' : 'días'}`;
-      heroDateLine = `Aprox. ${formatSpanishShortDate(current.predictedStart)}`;
-      heroContextText = `Tendencia reciente: ${formatSpanishRange(current.recentWindowStart, current.recentWindowEnd)}`;
-      heroSubRangeText = `Rango P10–P90: ${formatSpanishRange(current.extendedRangeStart, current.extendedRangeEnd)}`;
-    }
-
-    // Build Today's Activity Summary Pills
-    const todayTags = [];
-    const todayIsSpotting = Boolean(
-      todayLog?.bleeding_type === 'spotting' ||
-        (!todayLog?.bleeding_type && todayLog?.flow_level === 'spotting')
+    // Breathing typography: split "X en N días" into a lead line + focal number,
+    // otherwise scale by focal string length.
+    const heroRawValue = String(insight.value ?? '');
+    const heroSplit =
+      heroRawValue.length > 9 ? heroRawValue.match(/^(.*\S\s+en)\s+(\d+\s+d[ií]as?)$/i) : null;
+    const heroLead = heroSplit ? heroSplit[1] : '';
+    const heroFocal = heroSplit ? heroSplit[2] : heroRawValue;
+    const heroSizeClass =
+      heroFocal.length <= 7 ? '' : heroFocal.length <= 9 ? ' is-mid' : ' is-long';
+    const isStrongChance = Boolean(
+      insight.contextPill && (insight.contextPill.tone === 'fertile' || ringTone === 'fertile')
     );
-    const todayIsWithdrawal = Boolean(todayLog?.bleeding_type === 'withdrawal');
-    const todayIsTruePeriod = Boolean(todayLog?.is_period && !todayIsSpotting);
 
-    if (todayIsWithdrawal) {
-      const flowTxt = FLOW_LABEL_MAP[todayLog.flow_level] || 'Medio';
-      todayTags.push(
+    // Context pill directly below the ring (1 single clean pill — zero clutter)
+    const cp = insight.contextPill;
+    const contextPillHtml = cp
+      ? `<div class="chance-pill${isStrongChance ? ' is-strong' : ''}" data-tone="${cp.tone || 'neutral'}">
+           <span>${escapeHTML(cp.label)}</span>
+           ${
+             cp.showInfo
+               ? `<button type="button" class="chance-pill-info" data-action="open-chance-info"
+                    aria-label="Información sobre estimación de probabilidad">
+                    ${iconSvg('info', 15)}
+                  </button>`
+               : ''
+           }
+         </div>`
+      : '';
+
+    // Selected Day Activity Summary Pills
+    const dayTags = [];
+    const selIsSpotting = Boolean(
+      selectedLog?.bleeding_type === 'spotting' ||
+        (!selectedLog?.bleeding_type && selectedLog?.flow_level === 'spotting')
+    );
+    const selIsWithdrawal = Boolean(selectedLog?.bleeding_type === 'withdrawal');
+    const selIsTruePeriod = Boolean(selectedLog?.is_period && !selIsSpotting);
+
+    if (selIsWithdrawal) {
+      const flowTxt = FLOW_LABEL_MAP[selectedLog.flow_level] || 'Medio';
+      dayTags.push(
         `<span class="status-tag tone-amber">${iconSvg('droplet-filled', 13)}Sangrado retirada (${escapeHTML(flowTxt)})</span>`
       );
-    } else if (todayIsTruePeriod) {
-      const flowTxt = FLOW_LABEL_MAP[todayLog.flow_level] || 'Medio';
-      todayTags.push(
+    } else if (selIsTruePeriod) {
+      const flowTxt = FLOW_LABEL_MAP[selectedLog.flow_level] || 'Medio';
+      dayTags.push(
         `<span class="status-tag tone-period">${iconSvg('droplet-filled', 13)}Periodo: ${escapeHTML(flowTxt)}</span>`
       );
-    } else if (todayIsSpotting) {
-      todayTags.push(
-        `<span class="status-tag tone-period">${iconSvg('droplet', 13)}Manchado (no inicia ciclo)</span>`
+    } else if (selIsSpotting) {
+      dayTags.push(
+        `<span class="status-tag tone-period">${iconSvg('droplet', 13)}Manchado</span>`
       );
     }
 
-    if (todayLog?.intimacy_type) {
-      const intTxt = INTIMACY_LABELS[todayLog.intimacy_type] || 'Registrado';
-      todayTags.push(
-        `<span class="status-tag tone-period">${iconSvg('heart-filled', 13)}Relaciones: ${escapeHTML(intTxt)}</span>`
+    const selIntTags = Array.isArray(selectedLog?.intimacy_tags) ? selectedLog.intimacy_tags : [];
+    const selIntCount = Number(selectedLog?.intimacy_count) || 0;
+    const activityTags = selIntTags.filter((t) => !DESIRE_SET.has(t));
+    const desireTags = selIntTags.filter((t) => DESIRE_SET.has(t));
+
+    if (activityTags.length > 0) {
+      const countSuffix = selIntCount > 1 ? ` ×${selIntCount}` : '';
+      for (let i = 0; i < activityTags.length; i++) {
+        const tagId = activityTags[i];
+        const tagLabel = INTIMACY_TAG_LABELS[tagId] || tagId;
+        const iconName =
+          tagId === 'unprotected'
+            ? 'heart-unlock'
+            : tagId === 'protected'
+              ? 'heart-lock'
+              : tagId === 'iud_only'
+                ? 'iud'
+                : tagId === 'no_sex'
+                  ? 'heart-off'
+                  : 'heart-filled';
+        dayTags.push(
+          `<span class="status-tag ${tagId === 'no_sex' ? '' : 'tone-period'}">${iconSvg(iconName, 13)}${escapeHTML(
+            tagLabel
+          )}${i === 0 && tagId !== 'no_sex' ? countSuffix : ''}</span>`
+        );
+      }
+    } else if (selectedLog?.intimacy_type && selectedLog.intimacy_type !== 'none') {
+      const intTxt = INTIMACY_LABELS[selectedLog.intimacy_type] || 'Registrado';
+      const countSuffix = selIntCount > 1 ? ` ×${selIntCount}` : '';
+      dayTags.push(
+        `<span class="status-tag tone-period">${iconSvg('heart-filled', 13)}Sexo: ${escapeHTML(intTxt)}${countSuffix}</span>`
       );
     }
-    if (todayLog?.emergency_pill) {
-      todayTags.push(
+
+    for (const dt of desireTags) {
+      dayTags.push(
+        `<span class="status-tag tone-orchid">${iconSvg('flame', 12)}${escapeHTML(
+          INTIMACY_TAG_LABELS[dt] || dt
+        )}</span>`
+      );
+    }
+
+    if (selectedLog?.emergency_pill) {
+      dayTags.push(
         `<span class="status-tag tone-amber">${iconSvg('pill', 13)}Pastilla de emergencia</span>`
       );
     }
-    for (const h of todayLog?.health_tags || []) {
-      todayTags.push(
+    for (const h of selectedLog?.health_tags || []) {
+      dayTags.push(
         `<span class="status-tag tone-health">${iconSvg('medical', 12)}${escapeHTML(HEALTH_LABEL_MAP[h] || h)}</span>`
       );
     }
-    if (todayLog?.medication_notes && todayLog.medication_notes.trim()) {
-      todayTags.push(
-        `<span class="status-tag tone-health">${iconSvg('pill', 12)}${escapeHTML(todayLog.medication_notes.trim())}</span>`
+    if (selectedLog?.medication_notes && selectedLog.medication_notes.trim()) {
+      dayTags.push(
+        `<span class="status-tag tone-health">${iconSvg('pill', 12)}${escapeHTML(selectedLog.medication_notes.trim())}</span>`
       );
     }
-    for (const s of todayLog?.symptoms || []) {
-      todayTags.push(`<span class="status-tag">${escapeHTML(SYMPTOM_LABEL_MAP[s] || s)}</span>`);
+    for (const s of selectedLog?.symptoms || []) {
+      dayTags.push(`<span class="status-tag">${escapeHTML(SYMPTOM_LABEL_MAP[s] || s)}</span>`);
     }
-    for (const m of todayLog?.moods || []) {
-      todayTags.push(
-        `<span class="status-tag tone-fertile">${escapeHTML(MOOD_LABEL_MAP[m] || m)}</span>`
+    for (const m of selectedLog?.moods || []) {
+      dayTags.push(
+        `<span class="status-tag tone-orchid">${escapeHTML(MOOD_LABEL_MAP[m] || m)}</span>`
       );
     }
-    if (todayLog?.weight_kg) {
-      todayTags.push(`<span class="status-tag tabular">${escapeHTML(todayLog.weight_kg)} kg</span>`);
+    if (selectedLog?.weight_kg) {
+      dayTags.push(`<span class="status-tag tabular">${escapeHTML(selectedLog.weight_kg)} kg</span>`);
     }
 
     const spaceLabel = (store.space?.name || 'Espacio compartido').trim();
@@ -616,20 +802,29 @@ class CyloApp {
         ? escapeHTML(spaceLabel)
         : `Espacio de ${escapeHTML(spaceLabel)}`;
 
-    const hasTodaySymptoms = Boolean(
-      (todayLog?.symptoms && todayLog.symptoms.length) ||
-        (todayLog?.moods && todayLog.moods.length)
+    const hasSelSymptoms = Boolean(
+      (selectedLog?.symptoms && selectedLog.symptoms.length) ||
+        (selectedLog?.moods && selectedLog.moods.length)
     );
-    const hasTodayIntimacy = Boolean(todayLog?.intimacy_type);
-    const hasTodayHealth = Boolean(
-      (todayLog?.health_tags && todayLog.health_tags.length) ||
-        (todayLog?.medication_notes && todayLog.medication_notes.trim())
+    const hasSelSex = Boolean(
+      (selectedLog?.intimacy_type && selectedLog.intimacy_type !== 'none') ||
+        selIntCount > 0 ||
+        selIntTags.length > 0
     );
-    const hasTodayPillOrNote = Boolean(
-      todayLog?.emergency_pill || (todayLog?.notes && todayLog.notes.trim())
+    const hasSelHealth = Boolean(
+      (selectedLog?.health_tags && selectedLog.health_tags.length) ||
+        (selectedLog?.medication_notes && selectedLog.medication_notes.trim())
+    );
+    const hasSelPillOrNote = Boolean(
+      selectedLog?.emergency_pill || (selectedLog?.notes && selectedLog.notes.trim())
     );
 
-    const showOneTapDay1Btn = !todayIsTruePeriod && !current.isInActivePeriod;
+    const headerDate = formatTopHeaderDate(selectedIso, todayIso);
+    const periodActionLabel = insight.isPeriodDay ? 'Editar periodo' : 'Registrar periodo';
+    const activityHeading =
+      selectedIso === todayIso
+        ? 'Actividad de hoy'
+        : `Actividad · ${formatSpanishShortDate(selectedIso)}`;
 
     this.panels.today.innerHTML = `
       <header class="top-bar">
@@ -637,18 +832,180 @@ class CyloApp {
           <img src="./assets/logo.svg" alt="Cylo" width="68" height="28" />
         </div>
         <div class="top-bar-right">
-          ${this.renderSyncBadgeHtml(syncMeta)}
+          ${
+            !isViewingToday
+              ? `<button type="button" class="return-today-btn" data-action="return-today" aria-label="Volver a hoy">
+                   ${iconSvg('return', 13)}
+                   <span>Hoy</span>
+                 </button>`
+              : this.renderSyncBadgeHtml(syncMeta)
+          }
           <button type="button" class="date-pill-btn tabular" data-action="open-calendar-today"
-            aria-label="Abrir calendario en ${formatSpanishLongDate(todayIso)}">
-            <span class="date-pill-long">${formatSpanishLongDate(todayIso)}</span>
-            <span class="date-pill-short">${formatSpanishShortDate(todayIso)}</span>
+            aria-label="Abrir calendario en ${escapeHTML(headerDate.long)}">
+            <span class="date-pill-long">${escapeHTML(headerDate.long)}</span>
+            <span class="date-pill-short">${escapeHTML(headerDate.short)}</span>
           </button>
         </div>
       </header>
 
       <div class="today-container">
-        <section class="week-strip" aria-label="Semana actual">
-          ${weekDaysHtml}
+        <section class="week-strip-shell" aria-label="Semana interactiva deslizable">
+          <button type="button" class="week-nav-btn" data-week-step="-1" aria-label="Semana anterior">
+            ${iconSvg('chevron-left', 16)}
+          </button>
+          <div class="week-strip-viewport" id="weekStripViewport">
+            <div class="week-strip" id="weekStripTrack">
+              ${weekDaysHtml}
+            </div>
+          </div>
+          <button type="button" class="week-nav-btn" data-week-step="1" aria-label="Semana siguiente">
+            ${iconSvg('chevron-right', 16)}
+          </button>
+        </section>
+
+        <section class="hero-stage" data-tone="${ringTone}" aria-label="Estado del ciclo">
+          <div class="hero-ring-wrap" data-tone="${ringTone}">
+            <div class="hero-ring-aura" aria-hidden="true"></div>
+            <svg class="hero-ring-svg" viewBox="0 0 268 268" aria-hidden="true">
+              <defs>
+                <!-- Deep obsidian glass cores (#08080D) with a whisper-soft phase edge tint (opaque pre-blended stops so the halo never bleeds through) -->
+                <radialGradient id="sphereFillPeriod" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#08080D"/>
+                  <stop offset="76%" stop-color="#08080D"/>
+                  <stop offset="92%" stop-color="#170912"/>
+                  <stop offset="100%" stop-color="#2D1220"/>
+                </radialGradient>
+                <radialGradient id="sphereFillFollicular" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#08080D"/>
+                  <stop offset="76%" stop-color="#08080D"/>
+                  <stop offset="92%" stop-color="#160C15"/>
+                  <stop offset="100%" stop-color="#281121"/>
+                </radialGradient>
+                <radialGradient id="sphereFillFertile" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#08080D"/>
+                  <stop offset="76%" stop-color="#08080D"/>
+                  <stop offset="92%" stop-color="#081418"/>
+                  <stop offset="100%" stop-color="#072527"/>
+                </radialGradient>
+                <radialGradient id="sphereFillLuteal" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#08080D"/>
+                  <stop offset="76%" stop-color="#08080D"/>
+                  <stop offset="92%" stop-color="#160B12"/>
+                  <stop offset="100%" stop-color="#291018"/>
+                </radialGradient>
+                <radialGradient id="sphereFillAmber" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stop-color="#08080D"/>
+                  <stop offset="76%" stop-color="#08080D"/>
+                  <stop offset="92%" stop-color="#140F0D"/>
+                  <stop offset="100%" stop-color="#271C0D"/>
+                </radialGradient>
+
+                <!-- Harmonious 100%-phase-matched 360° border & progress arc gradients -->
+                <linearGradient id="ringGradPeriod" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#FF4D8D"/>
+                  <stop offset="55%" stop-color="#FF1F5A"/>
+                  <stop offset="100%" stop-color="#D9044F"/>
+                </linearGradient>
+                <linearGradient id="ringGradFollicular" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#F472B6"/>
+                  <stop offset="52%" stop-color="#EC4899"/>
+                  <stop offset="100%" stop-color="#C026D3"/>
+                </linearGradient>
+                <linearGradient id="ringGradFertile" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#38F6EC"/>
+                  <stop offset="52%" stop-color="#00D4C8"/>
+                  <stop offset="100%" stop-color="#0EA5E9"/>
+                </linearGradient>
+                <linearGradient id="ringGradLuteal" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#FB7185"/>
+                  <stop offset="52%" stop-color="#F43F5E"/>
+                  <stop offset="100%" stop-color="#E11D74"/>
+                </linearGradient>
+                <linearGradient id="ringGradAmber" x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stop-color="#FCD34D"/>
+                  <stop offset="52%" stop-color="#F59E0B"/>
+                  <stop offset="100%" stop-color="#FF4D79"/>
+                </linearGradient>
+
+                <filter id="arcGlow" x="-30%" y="-30%" width="160%" height="160%">
+                  <feGaussianBlur stdDeviation="1.4" result="blur"/>
+                  <feMerge>
+                    <feMergeNode in="blur"/>
+                    <feMergeNode in="SourceGraphic"/>
+                  </feMerge>
+                </filter>
+
+                <filter id="beadGlow" x="-80%" y="-80%" width="260%" height="260%">
+                  <feGaussianBlur stdDeviation="2.4" result="blur"/>
+                  <feMerge>
+                    <feMergeNode in="blur"/>
+                    <feMergeNode in="SourceGraphic"/>
+                  </feMerge>
+                </filter>
+              </defs>
+
+              <!-- Single 360-degree phase hairline perimeter + obsidian glass core -->
+              <circle
+                class="hero-ring-track"
+                cx="134"
+                cy="134"
+                r="${radius}"
+                fill="url(#${sphereFillId})"
+                stroke="url(#${strokeGradId})"
+              />
+              <!-- Slender progress arc riding the same perimeter -->
+              <circle
+                class="hero-ring-progress"
+                cx="134"
+                cy="134"
+                r="${radius}"
+                stroke="url(#${strokeGradId})"
+                stroke-dasharray="${circumference.toFixed(2)}"
+                stroke-dashoffset="${dashOffset.toFixed(2)}"
+                filter="url(#arcGlow)"
+              />
+              <!-- Delicate glowing endpoint dot -->
+              <circle cx="${beadX.toFixed(1)}" cy="${beadY.toFixed(1)}" r="4.2" fill="${beadFill}" filter="url(#beadGlow)" />
+              <circle cx="${beadX.toFixed(1)}" cy="${beadY.toFixed(1)}" r="1.8" fill="#FFFFFF" />
+            </svg>
+
+            <div class="hero-ring-center">
+              <p class="hero-eyebrow">${escapeHTML(insight.eyebrow)}</p>
+              ${heroLead ? `<p class="hero-lead">${escapeHTML(heroLead)}</p>` : ''}
+              <h1 class="hero-value tabular${heroSizeClass}" data-tone="${ringTone}"${
+                heroLead ? ` aria-label="${escapeHTML(heroRawValue)}"` : ''
+              }>${escapeHTML(heroFocal)}</h1>
+              ${insight.subline ? `<p class="hero-date-line tabular">${escapeHTML(insight.subline)}</p>` : ''}
+            </div>
+          </div>
+
+          <div class="hero-context">
+            ${contextPillHtml}
+          </div>
+        </section>
+
+        <section class="quick-actions" aria-label="Acciones rápidas">
+          <button type="button" class="quick-action-btn is-primary" data-action="open-period-editor">
+            <span class="quick-action-circle">${iconSvg('droplet-filled', 22)}</span>
+            <span class="quick-action-label">${escapeHTML(periodActionLabel)}</span>
+          </button>
+
+          <button type="button" class="quick-action-btn${hasSelSymptoms ? ' is-active-marker' : ''}" data-action="open-symptoms-sheet">
+            <span class="quick-action-circle">${iconSvg('plus', 23)}</span>
+            <span class="quick-action-label">Síntomas</span>
+          </button>
+
+          <button type="button" class="quick-action-btn${hasSelSex ? ' is-active-marker' : ''}" data-action="open-sex-sheet">
+            <span class="quick-action-circle">${iconSvg(hasSelSex ? 'heart-filled' : 'heart', 21)}</span>
+            <span class="quick-action-label">Sexo</span>
+          </button>
+
+          <button type="button" class="quick-action-btn${
+            hasSelHealth ? ' is-health-marker' : hasSelPillOrNote ? ' is-amber-marker' : ''
+          }" data-action="open-review-sheet" data-focus-section="health">
+            <span class="quick-action-circle">${iconSvg('clipboard-check', 21)}</span>
+            <span class="quick-action-label">Revisión</span>
+          </button>
         </section>
 
         ${
@@ -664,136 +1021,64 @@ class CyloApp {
             : ''
         }
 
-        <section class="hero-stage" aria-label="Estado actual del ciclo">
-          <div class="hero-ring-wrap" data-tone="${ringTone}">
-            <div class="hero-ring-aura" aria-hidden="true"></div>
-            <svg class="hero-ring-svg" viewBox="0 0 268 268" aria-hidden="true">
-              <defs>
-                <linearGradient id="ringGradPeriod" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#FF7A9E"/>
-                  <stop offset="100%" stop-color="#FF2D6B"/>
-                </linearGradient>
-                <linearGradient id="ringGradFertile" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#5EEAD4"/>
-                  <stop offset="100%" stop-color="#2DD4BF"/>
-                </linearGradient>
-                <linearGradient id="ringGradAmber" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#FCD34D"/>
-                  <stop offset="100%" stop-color="#F59E0B"/>
-                </linearGradient>
-              </defs>
-              <circle class="hero-ring-track" cx="134" cy="134" r="${radius}" />
-              <circle class="hero-ring-inner-rim" cx="134" cy="134" r="103" />
-              <circle
-                class="hero-ring-progress"
-                cx="134"
-                cy="134"
-                r="${radius}"
-                stroke="url(#${strokeGradId})"
-                stroke-dasharray="${circumference.toFixed(2)}"
-                stroke-dashoffset="${dashOffset.toFixed(2)}"
-              />
-              <circle cx="${beadX.toFixed(1)}" cy="${beadY.toFixed(1)}" r="5.5" fill="${beadFill}" />
-            </svg>
-
-            <div class="hero-ring-center">
-              <p class="hero-eyebrow">${escapeHTML(heroEyebrow)}</p>
-              <h1 class="hero-value tabular${heroCompact ? ' is-compact' : ''}">${escapeHTML(heroValue)}</h1>
-              <p class="hero-date-line tabular">${escapeHTML(heroDateLine)}</p>
-            </div>
-          </div>
-
-          <div class="hero-context">
-            <span class="phase-pill" data-tone="${ringTone}">${escapeHTML(heroPhaseLabel)}</span>
-            ${heroContextText ? `<p class="hero-context-text tabular">${escapeHTML(heroContextText)}</p>` : ''}
-            ${heroSubRangeText ? `<p class="hero-subrange-text tabular">${escapeHTML(heroSubRangeText)}</p>` : ''}
-            ${
-              contraceptiveMeta.isInAdaptation
-                ? `<span class="iud-adapt-pill tabular">${escapeHTML(contraceptiveMeta.pillLabel)}</span>`
-                : ''
-            }
-          </div>
-        </section>
-
-        ${
-          showOneTapDay1Btn
-            ? `<button type="button" class="day1-quick-btn" data-action="mark-period-today">
-                 <span class="day1-quick-left">
-                   ${iconSvg('droplet-filled', 17)}
-                   <span>Me llegó hoy (Día 1)</span>
-                 </span>
-                 <span class="day1-quick-badge">1 toque</span>
-               </button>`
-            : ''
-        }
-
-        <section class="quick-actions" aria-label="Acciones rápidas">
-          <button type="button" class="quick-action-btn is-primary" data-action="quick-edit-period">
-            <span class="quick-action-circle">${iconSvg('droplet-filled', 23)}</span>
-            <span class="quick-action-label">Editar periodo</span>
-          </button>
-
-          <button type="button" class="quick-action-btn${hasTodaySymptoms ? ' is-active-marker' : ''}" data-quick-sheet="symptoms">
-            <span class="quick-action-circle">${iconSvg('plus', 24)}</span>
-            <span class="quick-action-label">Síntomas</span>
-          </button>
-
-          <button type="button" class="quick-action-btn${hasTodayIntimacy ? ' is-active-marker' : ''}" data-quick-sheet="intimacy">
-            <span class="quick-action-circle">${iconSvg(hasTodayIntimacy ? 'heart-filled' : 'heart', 22)}</span>
-            <span class="quick-action-label">Relaciones</span>
-          </button>
-
-          <button type="button" class="quick-action-btn${
-            hasTodayHealth ? ' is-health-marker' : hasTodayPillOrNote ? ' is-amber-marker' : ''
-          }" data-quick-sheet="health">
-            <span class="quick-action-circle">${iconSvg('medical', 21)}</span>
-            <span class="quick-action-label">Salud / Nota</span>
-          </button>
-        </section>
-
-        <section class="today-card" aria-label="Resumen de hoy">
+        <section class="today-card" aria-label="Resumen del día seleccionado">
           <div class="today-card-head">
-            <h2 class="today-card-title">Actividad de hoy</h2>
-            <button type="button" class="today-card-link" data-quick-sheet="flow">Registrar</button>
+            <h2 class="today-card-title">${escapeHTML(activityHeading)}</h2>
+            <button type="button" class="today-card-link" data-action="open-review-sheet">Editar</button>
           </div>
 
           ${
-            todayTags.length
-              ? `<div class="today-pills">${todayTags.join('')}</div>`
-              : `<p class="today-empty">Sin síntomas ni notas registradas hoy. Toca cualquier acción rápida para añadir un registro.</p>`
+            dayTags.length
+              ? `<div class="today-pills">${dayTags.join('')}</div>`
+              : `<p class="today-empty">Sin síntomas ni registros para esta fecha. Toca cualquier acción rápida arriba para añadir.</p>`
           }
 
           ${
-            todayLog?.notes && todayLog.notes.trim()
-              ? `<p class="today-note-preview">${escapeHTML(todayLog.notes)}</p>`
+            selectedLog?.notes && selectedLog.notes.trim()
+              ? `<p class="today-note-preview">${escapeHTML(selectedLog.notes)}</p>`
               : ''
           }
 
           <div class="attribution-row">
             <span>${lastAttr}</span>
             ${
-              current.currentCycleDay
-                ? `<span class="tabular">Día ${current.currentCycleDay} del ciclo</span>`
+              insight.cycleDay
+                ? `<span class="tabular">Día ${insight.cycleDay} del ciclo</span>`
                 : ''
             }
           </div>
         </section>
 
         ${
-          stats.isIrregularMode
-            ? `<p class="medical-footnote">
-                 Modo de ciclo irregular activo (P10–P90: ${stats.p10CycleDays}–${stats.p90CycleDays} días · ventana fértil ampliada). El seguimiento en Cylo es informativo y no constituye un método anticonceptivo.
-               </p>`
-            : `<p class="medical-footnote">
-                 El seguimiento del ciclo en Cylo es únicamente informativo y no sustituye un método anticonceptivo ni asesoría médica.
-               </p>`
+          contraceptiveMeta.isInAdaptation
+            ? `<div style="display:flex;justify-content:center;">
+                 <span class="iud-adapt-pill tabular">${escapeHTML(contraceptiveMeta.pillLabel)}</span>
+               </div>`
+            : ''
         }
+
+        <p class="medical-footnote">
+          El seguimiento del ciclo en Cylo es únicamente informativo y no constituye un método anticonceptivo ni asesoría médica.
+        </p>
       </div>
     `;
+
+    // Subtle slide-in entrance when swiping between weeks
+    if (slideDirection !== 0) {
+      const track = this.panels.today.querySelector('#weekStripTrack');
+      if (track) {
+        track.classList.add('is-swiping');
+        track.style.transform = `translateX(${slideDirection > 0 ? 34 : -34}px)`;
+        requestAnimationFrame(() => {
+          track.classList.remove('is-swiping');
+          track.style.transform = 'translateX(0)';
+        });
+      }
+    }
   }
 
   /* --------------------------------------------------------------------------
-     TAB 3: ANÁLISIS (INSIGHTS CHART, ENGINE ACCURACY, PATTERNS & HISTORY)
+     TAB 3: ANÁLISIS (INSIGHTS CHART, DOUBLE-BAND RANGES, ACCURACY & PATTERNS)
      -------------------------------------------------------------------------- */
 
   bindInsightsEvents() {
@@ -851,7 +1136,6 @@ class CyloApp {
 
     const chartHtml = this.buildCycleChartSvg(completedCycles, stats.avgCycleLength, contraceptiveMeta);
 
-    // Reverse chronological history including ongoing active cycle at top
     const historyItems = [];
     if (lastEpisode) {
       const ongoingOverride = store.cycleOverridesMap[lastEpisode.startDate];
@@ -931,6 +1215,28 @@ class CyloApp {
         ? `${stats.alteredCyclesCount} ciclos excluidos`
         : `${stats.pillOverridesCount} sangrados · ${stats.alteredCyclesCount} excluidos`;
 
+    // Technical forecast bands moved cleanly here from Hoy so Hoy stays minimal
+    const forecastBandsCardHtml = current.predictedStart
+      ? `<section class="insight-feature-card" aria-label="Ventanas de pronóstico del próximo periodo">
+           <div class="insight-feature-head">
+             <h2 class="insight-feature-title">${iconSvg('calendar', 17)}<span>Pronóstico próximo periodo</span></h2>
+             <span class="insight-feature-pill tabular">Central: ${formatSpanishShortDate(current.predictedStart)}</span>
+           </div>
+           <div class="forecast-bands-grid">
+             <div class="forecast-band-box">
+               <span class="forecast-band-label">Tendencia reciente</span>
+               <span class="forecast-band-dates is-coral tabular">${formatSpanishRange(current.recentWindowStart, current.recentWindowEnd)}</span>
+               <span class="forecast-band-sub tabular">Margen ±${stats.recentMarginDays} días</span>
+             </div>
+             <div class="forecast-band-box">
+               <span class="forecast-band-label">Rango P10–P90</span>
+               <span class="forecast-band-dates tabular">${formatSpanishRange(current.extendedRangeStart, current.extendedRangeEnd)}</span>
+               <span class="forecast-band-sub tabular">${stats.p10CycleDays}–${stats.p90CycleDays} días (asimétrico)</span>
+             </div>
+           </div>
+         </section>`
+      : '';
+
     const accuracyCardHtml = `
       <section class="insight-feature-card" aria-label="Precisión real del motor">
         <div class="insight-feature-head">
@@ -1007,6 +1313,8 @@ class CyloApp {
             ${chartHtml}
           </div>
         </section>
+
+        ${forecastBandsCardHtml}
 
         <section class="kpi-grid" aria-label="Indicadores clave del ciclo">
           <div class="kpi-card">
@@ -1223,7 +1531,6 @@ class CyloApp {
     this.panels.profile.addEventListener('change', async (e) => {
       const target = e.target;
       if (target.id === 'profMethod' || target.id === 'profMethodStartDate') {
-        // Live-update the Copper IUD adaptation informational preview inside the form before/on save
         const methodEl = this.panels.profile.querySelector('#profMethod');
         const dateEl = this.panels.profile.querySelector('#profMethodStartDate');
         const previewHost = this.panels.profile.querySelector('#iudAdaptationPreviewHost');

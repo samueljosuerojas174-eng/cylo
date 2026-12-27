@@ -107,8 +107,20 @@ textarea::placeholder {
 }
 
 /* ==========================================================================
-   App Shell & Phase-Responsive OLED Ambient Backdrop
+   App Shell & Phase-Responsive Alive OLED Aurora Backdrop
    ========================================================================== */
+
+@property --aurora-primary {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: rgba(255, 45, 107, 0.18);
+}
+
+@property --aurora-secondary {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: rgba(255, 107, 147, 0.12);
+}
 
 .app-ambient {
   position: fixed;
@@ -116,23 +128,39 @@ textarea::placeholder {
   pointer-events: none;
   z-index: 0;
   background:
-    radial-gradient(64% 40% at 50% 0%, var(--phase-ambient, rgba(255, 45, 107, 0.11)) 0%, rgba(9, 9, 11, 0.45) 56%, rgba(0, 0, 0, 0) 100%),
-    linear-gradient(180deg, var(--bg-ambient) 0%, var(--bg-canvas) 44%);
-  transition: opacity 320ms var(--ease-out);
+    radial-gradient(88% 44% at 50% -4%, var(--aurora-primary) 0%, rgba(10, 10, 14, 0.48) 54%, rgba(0, 0, 0, 0) 100%),
+    radial-gradient(56% 36% at 84% 16%, var(--aurora-secondary) 0%, rgba(0, 0, 0, 0) 72%),
+    radial-gradient(48% 30% at 14% 20%, var(--aurora-secondary) 0%, rgba(0, 0, 0, 0) 74%),
+    linear-gradient(180deg, #07070A 0%, var(--bg-canvas) 48%);
+  transition: --aurora-primary 540ms var(--ease-out),
+              --aurora-secondary 540ms var(--ease-out),
+              opacity 320ms var(--ease-out);
 }
 
 body[data-phase="menstrual"] {
-  --phase-ambient: rgba(255, 45, 107, 0.14);
+  --aurora-primary: rgba(255, 45, 107, 0.21);
+  --aurora-secondary: rgba(255, 107, 147, 0.14);
 }
 
 body[data-phase="fertile"],
 body[data-phase="ovulation"] {
-  --phase-ambient: rgba(45, 212, 191, 0.11);
+  --aurora-primary: rgba(20, 184, 166, 0.21);
+  --aurora-secondary: rgba(94, 234, 212, 0.15);
 }
 
-body[data-phase="follicular"],
+body[data-phase="follicular"] {
+  --aurora-primary: rgba(45, 212, 191, 0.16);
+  --aurora-secondary: rgba(244, 114, 182, 0.14);
+}
+
 body[data-phase="luteal"] {
-  --phase-ambient: rgba(255, 77, 121, 0.08);
+  --aurora-primary: rgba(251, 113, 133, 0.18);
+  --aurora-secondary: rgba(192, 132, 252, 0.14);
+}
+
+body[data-phase="altered"] {
+  --aurora-primary: rgba(245, 158, 11, 0.19);
+  --aurora-secondary: rgba(251, 113, 133, 0.14);
 }
 
 .app-shell {
@@ -294,11 +322,16 @@ body[data-phase="luteal"] {
 
 .field-select {
   -webkit-appearance: none;
+  -moz-appearance: none;
   appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23A1A1AA' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 14px center;
   padding-right: 40px;
+}
+
+.field-select::picker-icon {
+  display: none;
 }
 
 /* iOS Toggle Switch */
@@ -636,14 +669,31 @@ body[data-phase="luteal"] {
   gap: 18px;
 }
 
+.sheet-panel.is-tall {
+  height: calc(92vh - var(--safe-top));
+  height: calc(92dvh - var(--safe-top));
+}
+
 .sheet-footer {
   flex-shrink: 0;
   padding: 12px 18px calc(14px + var(--safe-bottom));
-  background: rgba(28, 28, 30, 0.94);
+  background: rgba(22, 22, 26, 0.94);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
   border-top: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.sheet-footer.is-split {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+}
+
+.sheet-footer.is-split .btn {
+  flex: 1;
 }
 
 /* ==========================================================================
@@ -867,7 +917,11 @@ body[data-phase="luteal"] {
   .cycle-alter-toggle,
   .sync-badge,
   .day1-quick-btn,
-  .bleed-seg-btn {
+  .bleed-seg-btn,
+  .tactile-pill,
+  .pe-day-btn,
+  .return-today-btn,
+  .chance-pill-info {
     transition-duration: 120ms !important;
   }
 
@@ -882,7 +936,10 @@ body[data-phase="luteal"] {
   .cal-floating-pill:active,
   .sync-badge:active,
   .day1-quick-btn:active,
-  .bleed-seg-btn:active {
+  .bleed-seg-btn:active,
+  .tactile-pill:active,
+  .pe-day-btn:active,
+  .return-today-btn:active {
     transform: none !important;
   }
 

@@ -83,6 +83,7 @@ export const INTIMACY_OPTIONS = [
 ];
 
 export const INTIMACY_LABELS = {
+  none: 'Sin relaciones',
   logged: 'Registrado',
   protected: 'Con protección',
   unprotected: 'Sin protección',
@@ -90,32 +91,61 @@ export const INTIMACY_LABELS = {
   other: 'Otro',
 };
 
+export const INTIMACY_ACTIVITY_OPTIONS = [
+  { id: 'no_sex', label: 'No practicamos sexo', icon: 'heart-off', exclusive: true },
+  { id: 'protected', label: 'Sexo con protección', icon: 'heart-lock' },
+  { id: 'unprotected', label: 'Sexo sin protección', icon: 'heart-unlock' },
+  { id: 'iud_only', label: 'Solo DIU', icon: 'iud' },
+  { id: 'oral', label: 'Sexo oral', icon: 'lips' },
+  { id: 'anal', label: 'Sexo anal', icon: 'diamond' },
+  { id: 'masturbation', label: 'Masturbación', icon: 'star' },
+  { id: 'foreplay', label: 'Caricias y contacto', icon: 'hands' },
+  { id: 'toys', label: 'Juguetes', icon: 'wand' },
+  { id: 'orgasm', label: 'Orgasmo', icon: 'burst' },
+];
+
+export const DESIRE_OPTIONS = [
+  { id: 'desire_high', label: 'Deseo elevado', icon: 'flame' },
+  { id: 'desire_neutral', label: 'Deseo neutro', icon: 'wave' },
+  { id: 'desire_low', label: 'Deseo bajo', icon: 'moon' },
+];
+
+export const INTIMACY_TAG_LABELS = Object.fromEntries([
+  ...INTIMACY_ACTIVITY_OPTIONS.map((o) => [o.id, o.label]),
+  ...DESIRE_OPTIONS.map((o) => [o.id, o.label]),
+]);
+
+export const DESIRE_TAG_IDS = DESIRE_OPTIONS.map((o) => o.id);
+export const SEX_ACTIVITY_TAG_IDS = INTIMACY_ACTIVITY_OPTIONS.filter((o) => !o.exclusive).map(
+  (o) => o.id
+);
+
 export const HEALTH_TAG_OPTIONS = [
-  { id: 'uti', label: 'Infección urinaria' },
-  { id: 'vaginal_infection', label: 'Infección / molestia vaginal' },
-  { id: 'burning_discomfort', label: 'Ardor / molestia' },
-  { id: 'unusual_discharge', label: 'Flujo inusual' },
+  { id: 'uti', label: 'Infección urinaria', icon: 'droplet-alert' },
+  { id: 'vaginal_infection', label: 'Infección / molestia vaginal', icon: 'shield-plus' },
+  { id: 'burning_discomfort', label: 'Ardor / molestia', icon: 'flame' },
+  { id: 'unusual_discharge', label: 'Flujo inusual', icon: 'wave' },
 ];
 
 export const SYMPTOM_OPTIONS = [
-  { id: 'cramps', label: 'Cólicos' },
-  { id: 'bloating', label: 'Hinchazón' },
-  { id: 'headache', label: 'Dolor de cabeza' },
-  { id: 'tenderness', label: 'Sensibilidad' },
-  { id: 'fatigue', label: 'Cansancio' },
-  { id: 'acne', label: 'Acné' },
-  { id: 'nausea', label: 'Náuseas' },
-  { id: 'backache', label: 'Dolor lumbar' },
-  { id: 'discharge', label: 'Flujo' },
+  { id: 'cramps', label: 'Cólicos', icon: 'bolt' },
+  { id: 'bloating', label: 'Hinchazón', icon: 'circle-wave' },
+  { id: 'headache', label: 'Dolor de cabeza', icon: 'headache' },
+  { id: 'tenderness', label: 'Sensibilidad', icon: 'feather' },
+  { id: 'fatigue', label: 'Cansancio', icon: 'battery-low' },
+  { id: 'acne', label: 'Acné', icon: 'dots' },
+  { id: 'nausea', label: 'Náuseas', icon: 'swirl' },
+  { id: 'backache', label: 'Dolor lumbar', icon: 'spine' },
+  { id: 'discharge', label: 'Flujo', icon: 'droplet' },
 ];
 
 export const MOOD_OPTIONS = [
-  { id: 'good', label: 'Bien' },
-  { id: 'happy', label: 'Feliz' },
-  { id: 'sensitive', label: 'Sensible' },
-  { id: 'irritable', label: 'Irritable' },
-  { id: 'anxious', label: 'Ansiedad' },
-  { id: 'low', label: 'Bajo ánimo' },
+  { id: 'good', label: 'Bien', icon: 'mood-good' },
+  { id: 'happy', label: 'Feliz', icon: 'mood-happy' },
+  { id: 'sensitive', label: 'Sensible', icon: 'mood-sensitive' },
+  { id: 'irritable', label: 'Irritable', icon: 'mood-irritable' },
+  { id: 'anxious', label: 'Ansiedad', icon: 'mood-anxious' },
+  { id: 'low', label: 'Bajo ánimo', icon: 'mood-low' },
 ];
 
 export const CONTRACEPTIVE_OPTIONS = [
@@ -302,8 +332,74 @@ export function iconSvg(name, size = 22, extraClass = '') {
       return `<svg ${base}><path d="M6 6l12 12M18 6 6 18"/></svg>`;
     case 'chevron-right':
       return `<svg ${base}><path d="m9 6 6 6-6 6"/></svg>`;
+    case 'chevron-left':
+      return `<svg ${base}><path d="m15 6-6 6 6 6"/></svg>`;
     case 'chevron-down':
       return `<svg ${base}><path d="m6 9 6 6 6-6"/></svg>`;
+    case 'return':
+      return `<svg ${base}><path d="M9 14 4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`;
+    case 'info':
+      return `<svg ${base}><circle cx="12" cy="12" r="9"/><path d="M12 16v-4.2M12 8.2h.01"/></svg>`;
+    case 'heart-lock':
+      return `<svg ${base}><path d="M12 20.2s-7.4-4.7-9.1-9.2C1.7 7.7 4 4.5 7.4 4.5c2 0 3.5 1.1 4.6 2.7 1.1-1.6 2.6-2.7 4.6-2.7 3.4 0 5.7 3.2 4.5 6.5-1.7 4.5-9.1 9.2-9.1 9.2Z"/><rect x="9.5" y="11.5" width="5" height="4" rx="1"/><path d="M10.5 11.5v-1.2a1.5 1.5 0 0 1 3 0v1.2"/></svg>`;
+    case 'heart-unlock':
+      return `<svg ${base}><path d="M12 20.2s-7.4-4.7-9.1-9.2C1.7 7.7 4 4.5 7.4 4.5c2 0 3.5 1.1 4.6 2.7 1.1-1.6 2.6-2.7 4.6-2.7 3.4 0 5.7 3.2 4.5 6.5-1.7 4.5-9.1 9.2-9.1 9.2Z"/><rect x="9.5" y="11.8" width="5" height="3.8" rx="1"/><path d="M10.5 11.8v-1.3a1.5 1.5 0 0 1 2.8-.7"/></svg>`;
+    case 'heart-off':
+      return `<svg ${base}><path d="M4 4l16 16"/><path d="M16.6 4.5c3.4 0 5.7 3.2 4.5 6.5-.8 2.1-2.5 4.2-4.4 5.8"/><path d="M12 20.2s-7.4-4.7-9.1-9.2C2 8.6 3.1 6.2 5.2 5.2"/></svg>`;
+    case 'iud':
+      return `<svg ${base}><path d="M6.5 6.5c2-1.5 9-1.5 11 0"/><path d="M12 5.5v11.5"/><path d="M10.2 10h3.6M10.2 13h3.6"/><path d="M12 17c-.8 1.5-1.5 2.5-2.4 3.2M12 17c.8 1.5 1.5 2.5 2.4 3.2"/></svg>`;
+    case 'lips':
+      return `<svg ${base}><path d="M4.5 12.5c2.2-2.6 4.5-3.2 7.5-1.5 3-1.7 5.3-1.1 7.5 1.5-2.4 3.4-5 4.7-7.5 4.7s-5.1-1.3-7.5-4.7Z"/><path d="M7.5 12.5c1.6.9 3 .9 4.5.9s2.9 0 4.5-.9"/></svg>`;
+    case 'diamond':
+      return `<svg ${base}><path d="M12 3.5 20 12l-8 8.5L4 12l8-8.5Z"/><circle cx="12" cy="12" r="2.2"/></svg>`;
+    case 'star':
+      return `<svg ${base}><path d="m12 3.8 2.4 5.1 5.6.7-4.1 3.9 1 5.6-4.9-2.7-4.9 2.7 1-5.6-4.1-3.9 5.6-.7L12 3.8Z"/></svg>`;
+    case 'hands':
+      return `<svg ${base}><path d="M7 13.5c0-2.5 2-4.5 5-4.5s5 2 5 4.5c0 3.2-2.2 5.5-5 5.5s-5-2.3-5-5.5Z"/><path d="M9.5 9.2V6.5a1.2 1.2 0 1 1 2.4 0v2.5M12 9V5.8a1.2 1.2 0 1 1 2.4 0v3.4"/></svg>`;
+    case 'wand':
+      return `<svg ${base}><path d="m4.5 19.5 9.5-9.5"/><path d="M15.5 4.5 16.5 7l2.5 1-2.5 1-1 2.5-1-2.5-2.5-1 2.5-1 1-2.5Z"/></svg>`;
+    case 'burst':
+      return `<svg ${base}><circle cx="12" cy="12" r="3"/><path d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3M6 6l2.2 2.2M15.8 15.8 18 18M18 6l-2.2 2.2M8.2 15.8 6 18"/></svg>`;
+    case 'flame':
+      return `<svg ${base}><path d="M12.4 3.5c.6 3-1.4 4.8-1.4 4.8s3.8.7 4.7 4.3c.7 2.8-1.1 6.9-4.7 7.4-3.8.5-6.6-2.4-6-6.2.4-2.7 2.6-4.8 4-6.3.9-1 2.4-2.4 3.4-4Z"/></svg>`;
+    case 'wave':
+      return `<svg ${base}><path d="M3.5 9.5c2-2 4-2 6 0s4 2 6 0 4-2 5 0"/><path d="M3.5 15c2-2 4-2 6 0s4 2 6 0 4-2 5 0"/></svg>`;
+    case 'moon':
+      return `<svg ${base}><path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5Z"/></svg>`;
+    case 'bolt':
+      return `<svg ${base}><path d="M13.2 3.5 6.5 13h5l-1 7.5 7-9.5h-5l.7-7.5Z"/></svg>`;
+    case 'circle-wave':
+      return `<svg ${base}><circle cx="12" cy="12" r="8"/><path d="M8 12c1.2-1.5 2.4-1.5 4 0s2.8 1.5 4 0"/></svg>`;
+    case 'headache':
+      return `<svg ${base}><circle cx="12" cy="13" r="6.5"/><path d="M9.5 5 11 7.5M14.5 5 13 7.5M12 3.5v3"/></svg>`;
+    case 'feather':
+      return `<svg ${base}><path d="M19.5 4.5c-4.5 0-9.5 3.5-12 9L5 19l5.5-2.5c5.5-2.5 9-7.5 9-12Z"/><path d="m14 10-7.5 7.5"/></svg>`;
+    case 'battery-low':
+      return `<svg ${base}><rect x="3.5" y="7.5" width="15" height="9" rx="2"/><path d="M20.5 10.5v3M7 10.5v3"/></svg>`;
+    case 'dots':
+      return `<svg ${base}><circle cx="8" cy="9" r="1.5" fill="currentColor"/><circle cx="15.5" cy="8.5" r="1.5" fill="currentColor"/><circle cx="12" cy="14.5" r="1.8" fill="currentColor"/><circle cx="17" cy="15" r="1.2" fill="currentColor"/></svg>`;
+    case 'swirl':
+      return `<svg ${base}><path d="M12 12a1.8 1.8 0 1 0 1.8 1.8c0-2-1.8-3.6-3.8-3.6a4.5 4.5 0 0 0-4.5 4.5c0 3.3 2.7 5.8 6.2 5.8 4.2 0 7.3-3.2 7.3-7.5 0-4.6-3.7-8.2-8.5-8.2"/></svg>`;
+    case 'spine':
+      return `<svg ${base}><path d="M12 4.5v15"/><path d="M8.5 7.5h7M9 12h6M8.5 16.5h7"/></svg>`;
+    case 'droplet-alert':
+      return `<svg ${base}><path d="M12 3.2C12 3.2 6.2 9.8 6.2 14.3a5.8 5.8 0 0 0 11.6 0C17.8 9.8 12 3.2 12 3.2Z"/><path d="M12 11v3M12 16.5h.01"/></svg>`;
+    case 'shield-plus':
+      return `<svg ${base}><path d="M12 3.5 5 6.4v5.3c0 4.5 3 8.4 7 9.8 4-1.4 7-5.3 7-9.8V6.4L12 3.5Z"/><path d="M12 9v5M9.5 11.5h5"/></svg>`;
+    case 'mood-good':
+      return `<svg ${base}><circle cx="12" cy="12" r="8.5"/><path d="M9 10h.01M15 10h.01M9 14.2c.9 1.1 2 1.6 3 1.6s2.1-.5 3-1.6"/></svg>`;
+    case 'mood-happy':
+      return `<svg ${base}><circle cx="12" cy="12" r="8.5"/><path d="M8.8 10.2c.4-.7 1.2-.7 1.6 0M13.6 10.2c.4-.7 1.2-.7 1.6 0M8.2 13.8a4.2 4.2 0 0 0 7.6 0"/></svg>`;
+    case 'mood-sensitive':
+      return `<svg ${base}><circle cx="12" cy="12" r="8.5"/><path d="M9 10h.01M15 10h.01M9.5 15c1.4-.6 3.6-.6 5 0"/><path d="M16.5 13.2c0 1.2-.8 2-1.5 2s-1.5-.8-1.5-2 .8-1.8 1.5-2.5c.7.7 1.5 1.3 1.5 2.5Z"/></svg>`;
+    case 'mood-irritable':
+      return `<svg ${base}><circle cx="12" cy="12" r="8.5"/><path d="m8.2 9.2 2.4 1.1M15.8 9.2l-2.4 1.1M9 15.5c1.2-1.1 4.8-1.1 6 0"/></svg>`;
+    case 'mood-anxious':
+      return `<svg ${base}><circle cx="12" cy="12" r="8.5"/><path d="M9 10h.01M15 10h.01M8.5 15c.9-.8 1.6.8 2.5 0s1.6.8 2.5 0 1.4.6 2 0"/></svg>`;
+    case 'mood-low':
+      return `<svg ${base}><circle cx="12" cy="12" r="8.5"/><path d="M9 10.5h.01M15 10.5h.01M9.2 15.8c.9-1.1 2-1.5 2.8-1.5s1.9.4 2.8 1.5"/></svg>`;
+    case 'clipboard-check':
+      return `<svg ${base}><rect x="5" y="4.5" width="14" height="16" rx="2.5"/><path d="M9 4.5V3.2h6v1.3M9 12.8l2 2 4-4"/></svg>`;
     case 'alert':
       return `<svg ${base}><path d="M12 3.8 20.6 19a1.4 1.4 0 0 1-1.2 2.1H4.6A1.4 1.4 0 0 1 3.4 19L12 3.8Z"/><path d="M12 9.5v4.5M12 17.2h.01"/></svg>`;
     case 'sync':

@@ -16,15 +16,16 @@
   --raw-carbon-3: #26262A;
   --raw-carbon-4: #323238;
 
-  --raw-coral-300: #FF8AA8;
-  --raw-coral-400: #FF6B93;
-  --raw-coral-500: #FF4D79;
-  --raw-coral-600: #FF2D6B;
-  --raw-coral-700: #D91E5B;
+  --raw-coral-300: #FF7AA8;
+  --raw-coral-400: #FF4D8D;
+  --raw-coral-500: #FF1F5A;
+  --raw-coral-600: #E11D5A;
+  --raw-coral-700: #D9044F;
 
-  --raw-teal-300: #5EEAD4;
-  --raw-teal-400: #2DD4BF;
-  --raw-teal-600: #0D9488;
+  --raw-teal-300: #38F6EC;
+  --raw-teal-400: #00D4C8;
+  --raw-teal-500: #0EA5E9;
+  --raw-teal-600: #0891B2;
 
   --raw-amber-300: #FCD34D;
   --raw-amber-400: #FBBF24;
@@ -33,6 +34,16 @@
   --raw-violet-200: #DDD6FE;
   --raw-violet-300: #C4B5FD;
   --raw-violet-400: #A78BFA;
+
+  --raw-orchid-300: #F472B6;
+  --raw-orchid-400: #EC4899;
+  --raw-orchid-500: #C026D3;
+  --raw-orchid-700: #9D174D;
+
+  --raw-berry-300: #FB7185;
+  --raw-berry-400: #F43F5E;
+  --raw-berry-600: #E11D74;
+  --raw-berry-800: #9F1239;
 
   --raw-white: #FAFAFA;
   --raw-zinc-300: #D4D4D8;
@@ -63,27 +74,84 @@
   --text-muted: var(--raw-zinc-600);    /* Placeholders and decorative dividers only */
 
   --accent-period: var(--raw-coral-500);
-  --accent-period-deep: var(--raw-coral-600);
-  --accent-period-soft: rgba(255, 77, 121, 0.16);
-  --accent-period-glow: rgba(255, 45, 107, 0.34);
-  --accent-period-border: rgba(255, 77, 121, 0.42);
-  --accent-period-grad: linear-gradient(135deg, var(--raw-coral-400) 0%, var(--raw-coral-600) 100%);
+  --accent-period-deep: var(--raw-coral-700);
+  --accent-period-soft: rgba(255, 31, 90, 0.18);
+  --accent-period-glow: rgba(217, 4, 79, 0.44);
+  --accent-period-border: rgba(255, 77, 141, 0.48);
+  --accent-period-grad: linear-gradient(135deg, var(--raw-coral-400) 0%, var(--raw-coral-500) 100%);
 
   --accent-fertile: var(--raw-teal-400);
-  --accent-fertile-soft: rgba(45, 212, 191, 0.14);
-  --accent-fertile-glow: rgba(45, 212, 191, 0.28);
-  --accent-fertile-border: rgba(45, 212, 191, 0.48);
+  --accent-fertile-soft: rgba(0, 212, 200, 0.16);
+  --accent-fertile-glow: rgba(8, 145, 178, 0.38);
+  --accent-fertile-border: rgba(0, 212, 200, 0.50);
 
   --accent-amber: var(--raw-amber-500);
   --accent-amber-text: var(--raw-amber-400);
-  --accent-amber-soft: rgba(245, 158, 11, 0.15);
-  --accent-amber-border: rgba(245, 158, 11, 0.38);
-  --accent-withdrawal-grad: linear-gradient(135deg, #FB7185 0%, #F59E0B 100%);
+  --accent-amber-soft: rgba(245, 158, 11, 0.16);
+  --accent-amber-border: rgba(245, 158, 11, 0.42);
+  --accent-withdrawal-grad: linear-gradient(135deg, #FF4D79 0%, #F59E0B 100%);
 
   --accent-health: var(--raw-violet-400);
   --accent-health-text: var(--raw-violet-200);
   --accent-health-soft: rgba(167, 139, 250, 0.16);
   --accent-health-border: rgba(167, 139, 250, 0.44);
+
+  --accent-orchid: var(--raw-orchid-500);
+  --accent-orchid-text: var(--raw-orchid-300);
+  --accent-orchid-soft: rgba(236, 72, 153, 0.16);
+  --accent-orchid-border: rgba(236, 72, 153, 0.46);
+  --accent-orchid-grad: linear-gradient(135deg, var(--raw-orchid-400) 0%, var(--raw-orchid-500) 100%);
+  --accent-health-grad: linear-gradient(135deg, #A78BFA 0%, #7C3AED 100%);
+  --accent-fertile-grad: linear-gradient(135deg, #00D4C8 0%, #0EA5E9 100%);
+
+  /* Phase-coordinated Luminous Orb & Alive OLED Aurora Tokens (v3.2) */
+  --phase-menstrual-a: #FF1F5A;
+  --phase-menstrual-b: #FF4D8D;
+  --phase-menstrual-deep: #D9044F;
+
+  --phase-follicular-a: #EC4899;
+  --phase-follicular-b: #C026D3;
+  --phase-follicular-deep: #9D174D;
+
+  --phase-fertile-a: #00D4C8;
+  --phase-fertile-b: #0EA5E9;
+  --phase-fertile-deep: #0891B2;
+
+  --phase-luteal-a: #F43F5E;
+  --phase-luteal-b: #E11D74;
+  --phase-luteal-deep: #9F1239;
+
+  --phase-altered-a: #F59E0B;
+  --phase-altered-b: #FF4D79;
+  --phase-altered-deep: #B45309;
+
+  /* v3.3 Phase RGB triplets for restrained rgba() tinting */
+  --phase-menstrual-rgb: 255, 31, 90;
+  --phase-menstrual-rgb-2: 255, 77, 141;
+  --phase-menstrual-text: #FFC6DA;
+
+  --phase-follicular-rgb: 236, 72, 153;
+  --phase-follicular-rgb-2: 192, 38, 211;
+  --phase-follicular-text: #FBCFE8;
+
+  --phase-fertile-rgb: 0, 212, 200;
+  --phase-fertile-rgb-2: 14, 165, 233;
+  --phase-fertile-text: #A5F7F1;
+
+  --phase-luteal-rgb: 244, 63, 94;
+  --phase-luteal-rgb-2: 225, 29, 116;
+  --phase-luteal-text: #FECDD3;
+
+  --phase-altered-rgb: 245, 158, 11;
+  --phase-altered-rgb-2: 255, 77, 121;
+  --phase-altered-text: #FDE68A;
+
+  /* Active-phase defaults (overridden by body[data-phase]) */
+  --phase-rgb: var(--phase-follicular-rgb);
+  --phase-rgb-2: var(--phase-follicular-rgb-2);
+  --phase-text: var(--phase-follicular-text);
+
+  --specular-hairline: rgba(255, 255, 255, 0.09);
 
   --accent-heart: #FF3B6B;
   --accent-silver: #C8C8D0;

@@ -7,10 +7,12 @@
 import {
   STORAGE_KEYS,
   DEFAULT_PROFILE,
+  SEX_ACTIVITY_TAG_IDS,
   getEffectiveSupabaseConfig,
   isSupabaseConfigured,
   getTodayISO,
   addDaysISO,
+  clamp,
 } from './1-config.js';
 import { computePredictions } from './3-prediction.js';
 
@@ -25,6 +27,8 @@ const LOG_DATA_FIELDS = [
   'bleeding_type',
   'flow_level',
   'intimacy_type',
+  'intimacy_count',
+  'intimacy_tags',
   'emergency_pill',
   'symptoms',
   'moods',
@@ -35,6 +39,7 @@ const LOG_DATA_FIELDS = [
 ];
 
 const BLEEDING_TRIAD_FIELDS = ['is_period', 'bleeding_type', 'flow_level'];
+const SEX_ACTIVITY_SET = new Set(SEX_ACTIVITY_TAG_IDS);
 
 const PROFILE_DATA_FIELDS = [
   'subject_name',
@@ -71,7 +76,13 @@ function areFieldValuesEqual(a, b) {
 
 function isFieldMeaningfullySet(field, value) {
   if (field === 'is_period' || field === 'emergency_pill') return Boolean(value);
-  if (field === 'symptoms' || field === 'moods' || field === 'health_tags') {
+  if (field === 'intimacy_count') return Number(value) > 0;
+  if (
+    field === 'symptoms' ||
+    field === 'moods' ||
+    field === 'health_tags' ||
+    field === 'intimacy_tags'
+  ) {
     return Array.isArray(value) && value.length > 0;
   }
   if (field === 'weight_kg') return value !== null && value !== undefined && value !== '';
@@ -79,6 +90,20 @@ function isFieldMeaningfullySet(field, value) {
     return typeof value === 'string' && value.trim() !== '';
   }
   return value !== null && value !== undefined && value !== '';
+}
+
+export function deriveIntimacyTypeFromTags(tags = [], count = 0, fallbackType = null) {
+  const set = new Set(Array.isArray(tags) ? tags : []);
+  if (set.has('no_sex')) return 'none';
+  if (set.has('unprotected')) return 'unprotected';
+  if (set.has('iud_only')) return 'iud_only';
+  if (set.has('protected')) return 'protected';
+  const hasAnySexActivity = [...set].some((t) => SEX_ACTIVITY_SET.has(t));
+  if (hasAnySexActivity || Number(count) > 0) {
+    return fallbackType && fallbackType !== 'none' ? fallbackType : 'logged';
+  }
+  if (fallbackType === 'none') return 'none';
+  return fallbackType || null;
 }
 
 function normalizeProfileRecord(rawProfile = {}) {
@@ -114,12 +139,48 @@ function normalizeLogRecord(row = {}) {
     else if (!flowLevel) flowLevel = 'medium';
   }
 
+  let intimacyTags = Array.isArray(row.intimacy_tags)
+    ? [...new Set(row.intimacy_tags.filter(Boolean))]
+    : [];
+  const hasSexActivityTag = intimacyTags.some((t) => SEX_ACTIVITY_SET.has(t));
+  if (hasSexActivityTag && intimacyTags.includes('no_sex')) {
+    intimacyTags = intimacyTags.filter((t) => t !== 'no_sex');
+  }
+
+  const rawIntType =
+    typeof row.intimacy_type === 'string' && row.intimacy_type.trim() !== ''
+      ? row.intimacy_type.trim()
+      : null;
+
+  let intimacyCount;
+  if (intimacyTags.includes('no_sex') || rawIntType === 'none') {
+    intimacyCount = 0;
+  } else if (row.intimacy_count !== undefined && row.intimacy_count !== null && row.intimacy_count !== '') {
+    const parsed = Math.round(Number(row.intimacy_count));
+    intimacyCount = Number.isFinite(parsed) ? clamp(parsed, 0, 10) : 0;
+  } else if (hasSexActivityTag || (rawIntType && rawIntType !== 'none')) {
+    intimacyCount = 1;
+  } else {
+    intimacyCount = 0;
+  }
+
+  if (hasSexActivityTag && intimacyCount === 0) {
+    intimacyCount = 1;
+  }
+
+  const intimacyType =
+    intimacyTags.length > 0 || intimacyCount > 0 || rawIntType === 'none'
+      ? deriveIntimacyTypeFromTags(intimacyTags, intimacyCount, rawIntType)
+      : rawIntType;
+
   return {
     log_date: row.log_date,
     is_period: isPeriod,
     bleeding_type: bleedingType,
     flow_level: flowLevel,
-    intimacy_type: row.intimacy_type || null,
+    intimacy_type: intimacyType,
+    intimacy_count: intimacyCount,
+    intimacy_tags: intimacyTags,
     emergency_pill: Boolean(row.emergency_pill),
     symptoms: Array.isArray(row.symptoms) ? [...new Set(row.symptoms.filter(Boolean))] : [],
     moods: Array.isArray(row.moods) ? [...new Set(row.moods.filter(Boolean))] : [],
@@ -1114,6 +1175,20 @@ export class CyloStore {
         // Union non-empty symptom/mood/health tags when both added tags
         const union = [...new Set([...(remote[field] || []), ...(localNormalized[field] || [])])];
         merged[field] = union;
+      } else if (field === 'intimacy_tags') {
+        const union = [...new Set([...(remote.intimacy_tags || []), ...(localNormalized.intimacy_tags || [])])];
+        const hasActivity = union.some((t) => SEX_ACTIVITY_SET.has(t));
+        merged.intimacy_tags = hasActivity ? union.filter((t) => t !== 'no_sex') : union;
+      } else if (field === 'intimacy_count') {
+        const localCount = Number(localNormalized.intimacy_count) || 0;
+        const remoteCount = Number(remote.intimacy_count) || 0;
+        const localTs = Date.parse(fieldTimestamps[field] || op.client_updated_at || 0);
+        const remoteTs = Date.parse(remote.updated_at || 0);
+        if (localCount > 0 && remoteCount > 0) {
+          merged.intimacy_count = Math.max(localCount, remoteCount);
+        } else {
+          merged.intimacy_count = localTs >= remoteTs ? localCount : remoteCount;
+        }
       } else if (
         (field === 'notes' || field === 'medication_notes') &&
         remote[field] &&
@@ -1382,29 +1457,64 @@ export class CyloStore {
       try {
         if (op.type === 'upsert_log') {
           const r = normalizeLogRecord(op.record);
-          const rows = await this.supabaseRest('daily_logs?on_conflict=space_id,log_date', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-            body: JSON.stringify({
-              space_id: spaceId,
-              log_date: r.log_date,
-              is_period: Boolean(r.is_period),
-              bleeding_type: r.bleeding_type || null,
-              flow_level: r.flow_level || null,
-              intimacy_type: r.intimacy_type || null,
-              emergency_pill: Boolean(r.emergency_pill),
-              symptoms: Array.isArray(r.symptoms) ? r.symptoms : [],
-              moods: Array.isArray(r.moods) ? r.moods : [],
-              health_tags: Array.isArray(r.health_tags) ? r.health_tags : [],
-              medication_notes: r.medication_notes || '',
-              weight_kg: r.weight_kg ?? null,
-              notes: r.notes || '',
-              updated_by: this.session?.user?.id || null,
-              updated_by_name: r.updated_by_name || this.getActorInfo().displayName,
-            }),
-          });
+          const v3Body = {
+            space_id: spaceId,
+            log_date: r.log_date,
+            is_period: Boolean(r.is_period),
+            bleeding_type: r.bleeding_type || null,
+            flow_level: r.flow_level || null,
+            intimacy_type: r.intimacy_type || null,
+            intimacy_count: Number(r.intimacy_count) || 0,
+            intimacy_tags: Array.isArray(r.intimacy_tags) ? r.intimacy_tags : [],
+            emergency_pill: Boolean(r.emergency_pill),
+            symptoms: Array.isArray(r.symptoms) ? r.symptoms : [],
+            moods: Array.isArray(r.moods) ? r.moods : [],
+            health_tags: Array.isArray(r.health_tags) ? r.health_tags : [],
+            medication_notes: r.medication_notes || '',
+            weight_kg: r.weight_kg ?? null,
+            notes: r.notes || '',
+            updated_by: this.session?.user?.id || null,
+            updated_by_name: r.updated_by_name || this.getActorInfo().displayName,
+          };
+
+          let rows;
+          let usedLegacyV2Fallback = false;
+          try {
+            rows = await this.supabaseRest('daily_logs?on_conflict=space_id,log_date', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+              body: JSON.stringify(v3Body),
+            });
+          } catch (postErr) {
+            const msg = String(postErr?.message || '');
+            const missingV3Schema =
+              msg.includes('intimacy_count') ||
+              msg.includes('intimacy_tags') ||
+              msg.includes('PGRST204') ||
+              msg.includes('daily_logs_intimacy_type_check');
+            if (!missingV3Schema) throw postErr;
+
+            // Graceful fallback when remote DB has not executed 04_upgrade_v3.sql yet
+            usedLegacyV2Fallback = true;
+            const { intimacy_count: _ic, intimacy_tags: _it, ...v2Body } = v3Body;
+            if (v2Body.intimacy_type === 'none') v2Body.intimacy_type = null;
+            rows = await this.supabaseRest('daily_logs?on_conflict=space_id,log_date', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
+              body: JSON.stringify(v2Body),
+            });
+          }
+
           if (Array.isArray(rows) && rows[0]) {
-            this.dailyLogsMap[r.log_date] = normalizeLogRecord(rows[0]);
+            const canonical = usedLegacyV2Fallback
+              ? {
+                  ...rows[0],
+                  intimacy_count: r.intimacy_count,
+                  intimacy_tags: r.intimacy_tags,
+                  intimacy_type: r.intimacy_type,
+                }
+              : rows[0];
+            this.dailyLogsMap[r.log_date] = normalizeLogRecord(canonical);
             if (rows[0].updated_at && rows[0].updated_at > (this.lastSyncedAtBySpace[spaceId] || '')) {
               this.lastSyncedAtBySpace[spaceId] = rows[0].updated_at;
             }
@@ -1848,6 +1958,8 @@ export class CyloStore {
       !log.bleeding_type &&
       !log.flow_level &&
       !log.intimacy_type &&
+      (!log.intimacy_count || Number(log.intimacy_count) === 0) &&
+      (!log.intimacy_tags || log.intimacy_tags.length === 0) &&
       !log.emergency_pill &&
       (!log.symptoms || log.symptoms.length === 0) &&
       (!log.moods || log.moods.length === 0) &&
@@ -1872,6 +1984,8 @@ export class CyloStore {
             bleeding_type: null,
             flow_level: null,
             intimacy_type: null,
+            intimacy_count: 0,
+            intimacy_tags: [],
             emergency_pill: false,
             symptoms: [],
             moods: [],
@@ -1959,6 +2073,8 @@ export class CyloStore {
       bleeding_type: null,
       flow_level: null,
       intimacy_type: null,
+      intimacy_count: 0,
+      intimacy_tags: [],
       emergency_pill: false,
       symptoms: [],
       moods: [],
@@ -2127,6 +2243,101 @@ export class CyloStore {
     await this.flushQueue();
   }
 
+  async applyPeriodDatesDiff(addedDates = [], removedDates = []) {
+    const actor = this.getActorInfo();
+    const clientUpdatedAt = new Date().toISOString();
+    let changedCount = 0;
+
+    for (const dateIso of addedDates) {
+      const prevRecord = this.dailyLogsMap[dateIso] ? clonePlain(this.dailyLogsMap[dateIso]) : null;
+      const existing = prevRecord || {
+        log_date: dateIso,
+        is_period: false,
+        bleeding_type: null,
+        flow_level: null,
+        intimacy_type: null,
+        intimacy_count: 0,
+        intimacy_tags: [],
+        emergency_pill: false,
+        symptoms: [],
+        moods: [],
+        health_tags: [],
+        medication_notes: '',
+        weight_kg: null,
+        notes: '',
+      };
+      const next = normalizeLogRecord({
+        ...existing,
+        is_period: true,
+        bleeding_type: 'period',
+        flow_level:
+          existing.flow_level && existing.flow_level !== 'spotting'
+            ? existing.flow_level
+            : 'medium',
+        updated_by: actor.userId,
+        updated_by_name: actor.displayName,
+        updated_at: clientUpdatedAt,
+      });
+      this.dailyLogsMap[dateIso] = next;
+      this.enqueueLogMutation({
+        logDate: dateIso,
+        prevRecord,
+        nextRecord: next,
+        isDelete: false,
+        clientUpdatedAt,
+        explicitFields: ['is_period', 'bleeding_type', 'flow_level'],
+      });
+      changedCount++;
+    }
+
+    for (const dateIso of removedDates) {
+      const prevRecord = this.dailyLogsMap[dateIso] ? clonePlain(this.dailyLogsMap[dateIso]) : null;
+      if (!prevRecord) continue;
+      const next = normalizeLogRecord({
+        ...prevRecord,
+        is_period: false,
+        bleeding_type: null,
+        flow_level: null,
+        updated_by: actor.userId,
+        updated_by_name: actor.displayName,
+        updated_at: clientUpdatedAt,
+      });
+      if (this.isLogEmpty(next)) {
+        delete this.dailyLogsMap[dateIso];
+        this.enqueueLogMutation({
+          logDate: dateIso,
+          prevRecord,
+          nextRecord: next,
+          isDelete: true,
+          clientUpdatedAt,
+          explicitFields: ['is_period', 'bleeding_type', 'flow_level'],
+        });
+      } else {
+        this.dailyLogsMap[dateIso] = next;
+        this.enqueueLogMutation({
+          logDate: dateIso,
+          prevRecord,
+          nextRecord: next,
+          isDelete: false,
+          clientUpdatedAt,
+          explicitFields: ['is_period', 'bleeding_type', 'flow_level'],
+        });
+      }
+      changedCount++;
+    }
+
+    if (changedCount === 0) return 0;
+
+    if (this.mode === 'supabase' && !this.isOnline()) {
+      this.syncStatus = 'offline';
+    }
+
+    await this.persistLocal();
+    this.emit();
+    await this.flushQueue();
+    return changedCount;
+  }
+
   async bulkAddPeriodRanges(ranges) {
     const actor = this.getActorInfo();
     const clientUpdatedAt = new Date().toISOString();
@@ -2232,7 +2443,7 @@ export class CyloStore {
 
   exportJsonBackup() {
     return {
-      version: 2,
+      version: 3,
       app: 'Cylo',
       exported_at: new Date().toISOString(),
       space: this.space,

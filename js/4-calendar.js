@@ -1,6 +1,7 @@
 /* ============================================================================
    Cylo Calendar View — Continuous Month Scroll (2025-2027), 12-Month Year Grid,
-   Spotting & Withdrawal Bleed Distinction, Intimate Health Markers & Bulk Edit
+   Spotting & Withdrawal Bleed Distinction, Rich Intimacy & Health Markers,
+   and Launch Hook to Flo-Style Period Editor
    ============================================================================ */
 
 import {
@@ -30,28 +31,51 @@ function classifyDayBleeding(meta, log) {
   return { isSpotting, isTruePeriod, isWithdrawal };
 }
 
+export function renderIntimacyMarkerHtml(log) {
+  if (!log) return '';
+  const type = log.intimacy_type;
+  const count = Number(log.intimacy_count) || 0;
+  const tags = Array.isArray(log.intimacy_tags) ? log.intimacy_tags : [];
+
+  const hasSex =
+    (type && type !== 'none') ||
+    count > 0 ||
+    tags.some((t) => t !== 'no_sex' && !t.startsWith('desire_'));
+
+  if (!hasSex) return '';
+
+  let iconName = 'heart-filled';
+  let extraCls = '';
+  if (type === 'unprotected' || tags.includes('unprotected')) {
+    iconName = 'heart-unlock';
+    extraCls = ' is-unprotected';
+  } else if (type === 'iud_only' || tags.includes('iud_only')) {
+    iconName = 'iud';
+    extraCls = ' is-iud';
+  } else if (type === 'protected' || tags.includes('protected')) {
+    iconName = 'heart-lock';
+  }
+
+  const countBadge =
+    count > 1 ? `<span class="marker-count tabular">×${count}</span>` : '';
+
+  return `<span class="marker-heart${extraCls}">${iconSvg(iconName, 10)}${countBadge}</span>`;
+}
+
 export class CalendarController {
-  constructor(containerEl, { onSelectDay }) {
+  constructor(containerEl, { onSelectDay, onOpenPeriodEditor }) {
     this.container = containerEl;
     this.onSelectDay = onSelectDay;
+    this.onOpenPeriodEditor = onOpenPeriodEditor;
     this.subView = 'month'; // 'month' | 'year'
     this.selectedYear = Number(getTodayISO().slice(0, 4));
     if (this.selectedYear < START_YEAR || this.selectedYear > END_YEAR) {
       this.selectedYear = 2026;
     }
-    this.isEditMode = false;
     this.hasScrolledToToday = false;
     this.pendingScrollMonthKey = null;
 
     this.bindDelegatedEvents();
-  }
-
-  setEditMode(enabled) {
-    this.isEditMode = Boolean(enabled);
-    if (this.isEditMode) {
-      this.subView = 'month';
-    }
-    this.render();
   }
 
   jumpToMonth(year, monthIndex) {
@@ -92,13 +116,12 @@ export class CalendarController {
   }
 
   bindDelegatedEvents() {
-    this.container.addEventListener('click', async (e) => {
+    this.container.addEventListener('click', (e) => {
       const subBtn = e.target.closest('[data-cal-subview]');
       if (subBtn) {
         const nextView = subBtn.dataset.calSubview;
         if (nextView !== this.subView) {
           this.subView = nextView;
-          if (nextView === 'year') this.isEditMode = false;
           this.render();
           if (nextView === 'month') this.flushPendingScroll();
         }
@@ -119,10 +142,9 @@ export class CalendarController {
         return;
       }
 
-      if (e.target.closest('[data-action="toggle-edit-period"]')) {
-        this.setEditMode(!this.isEditMode);
-        if (this.isEditMode) {
-          store.notifyToast('Toca cualquier fecha para marcar o quitar periodo', 'neutral');
+      if (e.target.closest('[data-action="open-period-editor"]')) {
+        if (typeof this.onOpenPeriodEditor === 'function') {
+          this.onOpenPeriodEditor(getTodayISO());
         }
         return;
       }
@@ -138,13 +160,7 @@ export class CalendarController {
 
       const dayBtn = e.target.closest('[data-day-iso]');
       if (dayBtn) {
-        const dateIso = dayBtn.dataset.dayIso;
-        if (this.isEditMode) {
-          if (navigator.vibrate) navigator.vibrate(10);
-          await store.togglePeriodDate(dateIso);
-        } else {
-          this.onSelectDay(dateIso);
-        }
+        this.onSelectDay(dayBtn.dataset.dayIso);
       }
     });
   }
@@ -170,14 +186,6 @@ export class CalendarController {
           </div>
         </div>
         ${
-          this.isEditMode
-            ? `<div class="cal-edit-banner" role="status">
-                 <span class="cal-edit-banner-text">Modo edición: toca fechas para marcar o quitar días de periodo.</span>
-                 <button type="button" class="cal-edit-done-btn" data-action="toggle-edit-period">Listo</button>
-               </div>`
-            : ''
-        }
-        ${
           this.subView === 'month'
             ? `<div class="cal-weekdays-bar" aria-hidden="true">
                  ${SPANISH_WEEKDAYS_SHORT.map((d) => `<span>${d}</span>`).join('')}
@@ -199,7 +207,7 @@ export class CalendarController {
                <span class="legend-item"><span class="legend-swatch is-ovulation"></span>Ovulación</span>`
             : ''
         }
-        <span class="legend-item"><span class="marker-heart">${iconSvg('heart-filled', 10)}</span>Relación</span>
+        <span class="legend-item"><span class="marker-heart">${iconSvg('heart-filled', 10)}</span>Sexo</span>
         <span class="legend-item"><span class="legend-swatch is-health"></span>Salud</span>
       </div>
     `;
@@ -219,9 +227,9 @@ export class CalendarController {
                  ${iconSvg('chevron-down', 16)}
                  <span>Volver a Hoy</span>
                </button>
-               <button type="button" class="cal-floating-pill is-edit-period" data-action="toggle-edit-period">
-                 ${iconSvg(this.isEditMode ? 'check' : 'droplet-filled', 15)}
-                 <span>${this.isEditMode ? 'Listo' : 'Editar fechas periodo'}</span>
+               <button type="button" class="cal-floating-pill is-edit-period" data-action="open-period-editor">
+                 ${iconSvg('droplet-filled', 15)}
+                 <span>Editar periodo</span>
                </button>
              </div>
            </div>`
@@ -241,7 +249,7 @@ export class CalendarController {
         months.push(this.renderMonthBlock(y, m, todayIso, dateMeta, logsMap, showCycleDays));
       }
     }
-    return `<div class="cal-months-stream${this.isEditMode ? ' is-edit-mode' : ''}">${months.join('')}</div>`;
+    return `<div class="cal-months-stream">${months.join('')}</div>`;
   }
 
   renderMonthBlock(year, monthIndex, todayIso, dateMeta, logsMap, showCycleDays) {
@@ -299,8 +307,9 @@ export class CalendarController {
         markers.push('<span class="marker-dot is-spotting"></span>');
         statusParts.push('manchado');
       }
-      if (log?.intimacy_type) {
-        markers.push(`<span class="marker-heart">${iconSvg('heart-filled', 9)}</span>`);
+      const intimacyHtml = renderIntimacyMarkerHtml(log);
+      if (intimacyHtml) {
+        markers.push(intimacyHtml);
         statusParts.push('relación registrada');
       }
       if (log?.emergency_pill) {

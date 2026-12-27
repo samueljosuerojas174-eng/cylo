@@ -1,26 +1,43 @@
 /* ============================================================================
-   Cylo iOS Gesture-Driven Bottom Sheets
+   Cylo iOS Gesture-Driven Bottom Sheets (v3.0)
    - 1:1 Pointer Drag-to-Dismiss with rubber-banding & velocity handoff
-   - 1-Tap Period Quick Action Sheet ("Me llego hoy (Dia 1)")
-   - Upgraded Day Detail Sheet (Spotting / Period / Withdrawal, Solo DIU,
-     Intimate Health & Medication)
-   - Quick History Bulk Range Entry & JSON Import Sheet
+   - Flo-Style Period Calendar Editor (5-Day Auto-Fill + Cancelar / Guardar)
+   - Tactile "Sexo y deseo sexual" Sheet (multi-select SVG pills + Veces stepper)
+   - Tactile "Síntomas y ánimo" Sheet (categorized circular SVG icon pills)
+   - "Revisión diaria" Day Detail Sheet (Bleeding/Spotting/Withdrawal + Health)
+   - Pregnancy-Chance Informational Popover Sheet, Quick History & JSON Import
    ============================================================================ */
 
 import {
   BLEEDING_MODE_OPTIONS,
   PERIOD_FLOW_OPTIONS,
-  INTIMACY_OPTIONS,
+  INTIMACY_ACTIVITY_OPTIONS,
+  DESIRE_OPTIONS,
+  DESIRE_TAG_IDS,
+  SEX_ACTIVITY_TAG_IDS,
+  INTIMACY_TAG_LABELS,
+  INTIMACY_LABELS,
   SYMPTOM_OPTIONS,
   MOOD_OPTIONS,
   HEALTH_TAG_OPTIONS,
+  SPANISH_MONTHS,
+  SPANISH_WEEKDAYS_SHORT,
   getTodayISO,
+  addDaysISO,
+  getDaysInMonth,
+  getWeekdayUTC,
+  makeISODate,
   formatSpanishDayHeader,
   formatSpanishFullDate,
+  formatSpanishShortDate,
+  clamp,
   escapeHTML,
   iconSvg,
 } from './1-config.js';
-import { store } from './2-store-sync.js';
+import { store, deriveIntimacyTypeFromTags } from './2-store-sync.js';
+
+const SEX_ACTIVITY_SET = new Set(SEX_ACTIVITY_TAG_IDS);
+const DESIRE_SET = new Set(DESIRE_TAG_IDS);
 
 function rubberband(overshoot, dimension = 300, constant = 0.25) {
   return (overshoot * dimension * constant) / (dimension + constant * Math.abs(overshoot));
@@ -39,6 +56,22 @@ function getBleedingHintText(mode, isWithdrawal) {
   return 'Sin sangrado registrado en esta fecha.';
 }
 
+function formatDateSubtitle(dateIso, cycleDay) {
+  const todayIso = getTodayISO();
+  const prefix = dateIso === todayIso ? 'Hoy' : formatSpanishDayHeader(dateIso);
+  return cycleDay ? `${prefix} • Día ${cycleDay} del ciclo` : formatSpanishFullDate(dateIso);
+}
+
+function renderTactilePillHtml({ attrName, id, label, icon, pressed, toneClass = '' }) {
+  return `
+    <button type="button" class="tactile-pill${toneClass ? ' ' + toneClass : ''}"
+      ${attrName}="${escapeHTML(id)}" aria-pressed="${Boolean(pressed)}">
+      <span class="tactile-pill-icon" aria-hidden="true">${iconSvg(icon, 17)}</span>
+      <span>${escapeHTML(label)}</span>
+    </button>
+  `;
+}
+
 export class SheetController {
   constructor(rootEl) {
     this.root = rootEl;
@@ -55,7 +88,6 @@ export class SheetController {
     this.lastTriggerEl = null;
     this.activeSheetCleanup = null;
 
-    // Drag tracking state (Pointer Events 1:1 direct manipulation)
     this.isDragging = false;
     this.dragPointerId = null;
     this.dragStartY = 0;
@@ -142,12 +174,15 @@ export class SheetController {
     this.handleZone.addEventListener('pointercancel', finishDrag);
   }
 
-  open({ title, subtitle = '', bodyHtml, footerHtml = '' }) {
+  open({ title, subtitle = '', bodyHtml, footerHtml = '', isTall = false, splitFooter = false }) {
     this.lastTriggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (this.activeSheetCleanup) {
       this.activeSheetCleanup();
       this.activeSheetCleanup = null;
     }
+
+    this.panel.classList.toggle('is-tall', Boolean(isTall));
+    this.footerEl.classList.toggle('is-split', Boolean(splitFooter));
 
     this.titleEl.textContent = title;
     this.subtitleEl.textContent = subtitle;
@@ -172,6 +207,8 @@ export class SheetController {
     this.isOpen = false;
     this.root.classList.remove('is-open');
     this.root.setAttribute('aria-hidden', 'true');
+    this.panel.classList.remove('is-tall');
+    this.footerEl.classList.remove('is-split');
     document.body.style.overflow = '';
 
     if (this.activeSheetCleanup) {
@@ -185,163 +222,551 @@ export class SheetController {
   }
 
   /* --------------------------------------------------------------------------
-     Sheet 0: 1-Tap Period Quick Action Sheet ("Me llego hoy (Dia 1)")
+     Sheet 0: Flo-Style Period Calendar Editor (5-Day Auto-Fill + Cancelar / Guardar)
      -------------------------------------------------------------------------- */
 
-  openPeriodQuickSheet({ onOpenCalendarEdit } = {}) {
+  openPeriodCalendarEditor(focusDateIso = getTodayISO()) {
     const todayIso = getTodayISO();
-    const todayLog = store.dailyLogsMap[todayIso] || null;
-    const isTodaySpotting = Boolean(
-      todayLog?.bleeding_type === 'spotting' ||
-        (!todayLog?.bleeding_type && todayLog?.flow_level === 'spotting')
-    );
-    const isTodayPeriod = Boolean(todayLog?.is_period && !isTodaySpotting);
-    const activeFlow =
-      todayLog?.flow_level && todayLog.flow_level !== 'spotting'
-        ? todayLog.flow_level
-        : 'medium';
+    const expectedLen = store.predictions.stats.avgPeriodDuration || 5;
 
-    const pred = store.predictions;
-    const isOngoingUnconfirmedDay = Boolean(
-      pred.current.isInActivePeriod &&
-        !isTodayPeriod &&
-        pred.lastEpisode &&
-        pred.lastEpisode.startDate < todayIso
-    );
+    // Collect existing confirmed normal period dates (excluding spotting & withdrawal)
+    const initialDates = new Set();
+    for (const row of Object.values(store.dailyLogsMap || {})) {
+      if (
+        row &&
+        row.log_date &&
+        row.is_period &&
+        row.bleeding_type !== 'spotting' &&
+        row.bleeding_type !== 'withdrawal' &&
+        (row.bleeding_type || row.flow_level !== 'spotting')
+      ) {
+        initialDates.add(row.log_date);
+      }
+    }
 
-    const bodyHtml = `
-      <div class="period-quick-stack">
-        ${
-          !isTodayPeriod && !isOngoingUnconfirmedDay
-            ? `<button type="button" class="btn btn-primary btn-full" id="quickMarkDay1Btn">
-                 ${iconSvg('droplet-filled', 18)}
-                 <span>Me llegó hoy (Día 1)</span>
-               </button>`
-            : isOngoingUnconfirmedDay
-              ? `<button type="button" class="btn btn-primary btn-full" id="quickConfirmOngoingBtn">
-                   ${iconSvg('droplet-filled', 18)}
-                   <span>Confirmar sangrado hoy (Día ${pred.current.activePeriodDay})</span>
-                 </button>`
-              : `<div class="surface-card" style="display:flex;flex-direction:column;gap:10px;">
-                   <div class="settings-row-label">Periodo activo hoy · Ajustar flujo</div>
-                   <div class="chip-grid" role="group" aria-label="Intensidad de flujo hoy">
-                     ${PERIOD_FLOW_OPTIONS.map(
-                       (opt) =>
-                         `<button type="button" class="chip" data-quick-flow="${opt.id}" aria-pressed="${
-                           activeFlow === opt.id
-                         }">${opt.label}</button>`
-                     ).join('')}
-                   </div>
-                   <button type="button" class="btn btn-secondary btn-full" id="quickClearTodayPeriodBtn">
-                     Quitar periodo de hoy
-                   </button>
-                 </div>`
+    const draftDates = new Set(initialDates);
+
+    // Compute projected future dates (> todayIso) for any ongoing checked period near today
+    const computeProjectedFutureSet = () => {
+      const projected = new Set();
+      const sorted = [...draftDates].sort();
+      if (!sorted.length) return projected;
+      // Group contiguous episodes and check the latest episode
+      let epStart = sorted[sorted.length - 1];
+      let cur = epStart;
+      for (let i = sorted.length - 2; i >= 0; i--) {
+        if (addDaysISO(sorted[i], 1) === cur) {
+          epStart = sorted[i];
+          cur = sorted[i];
+        } else {
+          break;
+        }
+      }
+      for (let offset = 0; offset < expectedLen; offset++) {
+        const d = addDaysISO(epStart, offset);
+        if (d > todayIso) projected.add(d);
+      }
+      return projected;
+    };
+
+    const todayYear = Number(todayIso.slice(0, 4));
+    const todayMonthIdx = Number(todayIso.slice(5, 7)) - 1;
+    const endMonthDate = new Date(Date.UTC(todayYear, todayMonthIdx + 1, 1));
+    const endYear = endMonthDate.getUTCFullYear();
+    const endMonth = endMonthDate.getUTCMonth();
+
+    let projectedFuture = computeProjectedFutureSet();
+
+    const monthsHtml = [];
+    for (let y = 2025; y <= endYear; y++) {
+      const maxM = y === endYear ? endMonth : 11;
+      for (let m = 0; m <= maxM; m++) {
+        const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
+        const firstIso = makeISODate(y, m, 1);
+        const startWeekday = getWeekdayUTC(firstIso);
+        const totalDays = getDaysInMonth(y, m);
+        const cells = [];
+
+        for (let p = 0; p < startWeekday; p++) {
+          cells.push('<div class="pe-day-empty" aria-hidden="true"></div>');
         }
 
-        <button type="button" class="btn btn-secondary btn-full" id="quickToggleSpottingBtn">
-          <span>${isTodaySpotting ? 'Quitar manchado de hoy' : 'Registrar manchado hoy (no inicia ciclo)'}</span>
-        </button>
+        for (let d = 1; d <= totalDays; d++) {
+          const iso = makeISODate(y, m, d);
+          const isFuture = iso > todayIso;
+          const isToday = iso === todayIso;
+          const isChecked = draftDates.has(iso);
+          const isProjected = isFuture && projectedFuture.has(iso);
+          const cls = ['pe-day-btn', 'tabular'];
+          if (isToday) cls.push('is-today');
+          if (isChecked) cls.push('is-checked');
+          if (isProjected) cls.push('is-projected');
 
-        <button type="button" class="btn btn-secondary btn-full" id="quickOpenCalEditBtn">
-          ${iconSvg('calendar', 18)}
-          <span>Editar varias fechas en Calendario</span>
-        </button>
+          cells.push(`
+            <button type="button" class="${cls.join(' ')}" data-pe-iso="${iso}"
+              ${isFuture ? 'disabled aria-disabled="true"' : `aria-pressed="${isChecked}"`}
+              aria-label="${d} de ${SPANISH_MONTHS[m].toLowerCase()} de ${y}${
+                isFuture ? ', fecha futura no seleccionable' : isChecked ? ', periodo marcado' : ''
+              }">
+              <span class="pe-day-num">${d}</span>
+              <span class="pe-check-ring" aria-hidden="true">${iconSvg('check', 16)}</span>
+            </button>
+          `);
+        }
 
-        <button type="button" class="btn btn-ghost btn-full" id="quickOpenFullDayBtn">
-          <span>Abrir detalle completo de hoy</span>
-        </button>
+        monthsHtml.push(`
+          <section class="pe-month-block" data-pe-month="${monthKey}">
+            <h3 class="pe-month-heading">
+              <span>${SPANISH_MONTHS[m]}</span>
+              <span class="month-heading-year tabular">${y}</span>
+            </h3>
+            <div class="pe-month-grid">${cells.join('')}</div>
+          </section>
+        `);
+      }
+    }
+
+    const bodyHtml = `
+      <div class="pe-sticky-bar">
+        <p class="pe-hint">Toca el Día 1 para marcar los ${expectedLen} días estimados; ajusta cualquier día tocándolo.</p>
+        <div class="pe-weekdays" aria-hidden="true">
+          ${SPANISH_WEEKDAYS_SHORT.map((d) => `<span>${d}</span>`).join('')}
+        </div>
+      </div>
+      <div class="pe-months-list" id="peMonthsList">
+        ${monthsHtml.join('')}
       </div>
     `;
 
+    const footerHtml = `
+      <button type="button" class="btn btn-secondary" id="peCancelBtn">Cancelar</button>
+      <button type="button" class="btn btn-primary" id="peSaveBtn">Guardar</button>
+    `;
+
     this.open({
-      title: 'Registro rápido de periodo',
-      subtitle: `${formatSpanishFullDate(todayIso)} · Sin necesidad de marcar fecha de fin`,
+      title: 'Editar periodo',
+      subtitle: 'Selecciona las fechas de tu periodo',
       bodyHtml,
+      footerHtml,
+      isTall: true,
+      splitFooter: true,
     });
 
-    const onClick = async (e) => {
-      if (e.target.closest('#quickMarkDay1Btn')) {
-        if (navigator.vibrate) navigator.vibrate(12);
-        await store.markPeriodDayOne(todayIso);
-        this.close();
-        store.notifyToast('Día 1 registrado · Periodo proyectado automáticamente', 'sync');
-        return;
+    // Scroll smoothly to focus month (clamped to today's month)
+    const targetIsoForScroll = focusDateIso <= todayIso ? focusDateIso : todayIso;
+    const focusMonthKey = targetIsoForScroll.slice(0, 7);
+    requestAnimationFrame(() => {
+      const targetBlock = this.bodyEl.querySelector(`[data-pe-month="${focusMonthKey}"]`);
+      if (targetBlock) {
+        targetBlock.scrollIntoView({ behavior: 'auto', block: 'center' });
+      } else {
+        this.bodyEl.scrollTop = this.bodyEl.scrollHeight;
+      }
+    });
+
+    const syncButtonsDom = (touchedDates) => {
+      for (const iso of touchedDates) {
+        const btn = this.bodyEl.querySelector(`[data-pe-iso="${iso}"]`);
+        if (!btn) continue;
+        const checked = draftDates.has(iso);
+        btn.classList.toggle('is-checked', checked);
+        btn.setAttribute('aria-pressed', String(checked));
       }
 
-      if (e.target.closest('#quickConfirmOngoingBtn') && pred.lastEpisode) {
-        if (navigator.vibrate) navigator.vibrate(12);
-        await store.bulkAddPeriodRanges([
-          { startDate: pred.lastEpisode.startDate, endDate: todayIso, isAltered: false },
-        ]);
-        this.close();
-        store.notifyToast(`Periodo confirmado hasta hoy (Día ${pred.current.activePeriodDay})`, 'sync');
-        return;
+      // Refresh dashed projection indicators for future dates (> todayIso)
+      const nextProjected = computeProjectedFutureSet();
+      const allProjCandidates = new Set([...projectedFuture, ...nextProjected]);
+      for (const iso of allProjCandidates) {
+        const btn = this.bodyEl.querySelector(`[data-pe-iso="${iso}"]`);
+        if (btn) btn.classList.toggle('is-projected', nextProjected.has(iso));
       }
+      projectedFuture = nextProjected;
+    };
 
-      if (e.target.closest('#quickClearTodayPeriodBtn')) {
-        await store.saveDailyLog(todayIso, {
-          is_period: false,
-          bleeding_type: null,
-          flow_level: null,
-        });
-        this.close();
-        store.notifyToast('Periodo de hoy eliminado', 'neutral');
-        return;
-      }
+    const onBodyClick = (e) => {
+      const btn = e.target.closest('[data-pe-iso]');
+      if (!btn || btn.disabled) return;
+      const iso = btn.dataset.peIso;
+      if (!iso || iso > todayIso) return;
 
-      const flowChip = e.target.closest('[data-quick-flow]');
-      if (flowChip) {
-        const flow = flowChip.dataset.quickFlow;
-        await store.saveDailyLog(todayIso, {
-          is_period: true,
-          bleeding_type: todayLog?.bleeding_type === 'withdrawal' ? 'withdrawal' : 'period',
-          flow_level: flow,
-        });
-        this.close();
-        store.notifyToast('Flujo de hoy actualizado', 'neutral');
-        return;
-      }
+      if (navigator.vibrate) navigator.vibrate(10);
+      const touched = [];
 
-      if (e.target.closest('#quickToggleSpottingBtn')) {
-        if (isTodaySpotting) {
-          await store.saveDailyLog(todayIso, {
-            is_period: false,
-            bleeding_type: null,
-            flow_level: null,
-          });
-          this.close();
-          store.notifyToast('Manchado de hoy eliminado', 'neutral');
+      if (draftDates.has(iso)) {
+        // Toggle off ONLY this single day
+        draftDates.delete(iso);
+        touched.push(iso);
+      } else {
+        // Check if starting a NEW episode (no checked day in the preceding 3 days)
+        const hasPreceding =
+          draftDates.has(addDaysISO(iso, -1)) ||
+          draftDates.has(addDaysISO(iso, -2)) ||
+          draftDates.has(addDaysISO(iso, -3));
+
+        if (!hasPreceding) {
+          for (let offset = 0; offset < expectedLen; offset++) {
+            const target = addDaysISO(iso, offset);
+            if (target > todayIso) break;
+            draftDates.add(target);
+            touched.push(target);
+          }
         } else {
-          await store.saveDailyLog(todayIso, {
-            is_period: false,
-            bleeding_type: 'spotting',
-            flow_level: 'spotting',
-          });
-          this.close();
-          store.notifyToast('Manchado registrado · Tu Día 1 no se reinicia', 'neutral');
+          draftDates.add(iso);
+          touched.push(iso);
         }
-        return;
       }
 
-      if (e.target.closest('#quickOpenCalEditBtn')) {
+      syncButtonsDom(touched);
+    };
+
+    const cancelBtn = this.footerEl.querySelector('#peCancelBtn');
+    const saveBtn = this.footerEl.querySelector('#peSaveBtn');
+
+    const onCancel = () => this.close();
+    const onSave = async () => {
+      const added = [];
+      const removed = [];
+      for (const d of draftDates) {
+        if (!initialDates.has(d)) added.push(d);
+      }
+      for (const d of initialDates) {
+        if (!draftDates.has(d)) removed.push(d);
+      }
+
+      if (added.length > 0 || removed.length > 0) {
+        await store.applyPeriodDatesDiff(added, removed);
         this.close();
-        if (typeof onOpenCalendarEdit === 'function') onOpenCalendarEdit();
-        return;
-      }
-
-      if (e.target.closest('#quickOpenFullDayBtn')) {
-        this.openDaySheet(todayIso, 'flow');
+        store.notifyToast('Periodo actualizado · Predicciones recalculadas', 'sync');
+      } else {
+        this.close();
       }
     };
 
-    this.bodyEl.addEventListener('click', onClick);
+    this.bodyEl.addEventListener('click', onBodyClick);
+    cancelBtn.addEventListener('click', onCancel);
+    saveBtn.addEventListener('click', onSave);
+
     this.activeSheetCleanup = () => {
-      this.bodyEl.removeEventListener('click', onClick);
+      this.bodyEl.removeEventListener('click', onBodyClick);
+      cancelBtn.removeEventListener('click', onCancel);
+      saveBtn.removeEventListener('click', onSave);
     };
   }
 
   /* --------------------------------------------------------------------------
-     Sheet 1: Upgraded Daily Detail Log Sheet
+     Sheet 1: Expressive "Sexo y deseo sexual" Sheet (Multi-Select + Counter)
+     -------------------------------------------------------------------------- */
+
+  openSexSheet(dateIso) {
+    const existing = store.dailyLogsMap[dateIso] || {};
+    const meta = store.predictions.dateMeta[dateIso];
+
+    const initialTags = new Set(Array.isArray(existing.intimacy_tags) ? existing.intimacy_tags : []);
+    // Hydrate matching pill from legacy intimacy_type when intimacy_tags is empty
+    const hasActivityInTags = [...initialTags].some((t) => SEX_ACTIVITY_SET.has(t));
+    if (!hasActivityInTags && !initialTags.has('no_sex')) {
+      if (existing.intimacy_type === 'protected') initialTags.add('protected');
+      else if (existing.intimacy_type === 'unprotected') initialTags.add('unprotected');
+      else if (existing.intimacy_type === 'iud_only') initialTags.add('iud_only');
+      else if (existing.intimacy_type === 'none') initialTags.add('no_sex');
+    }
+
+    const draft = {
+      tags: initialTags,
+      count:
+        initialTags.has('no_sex')
+          ? 0
+          : Number(existing.intimacy_count) > 0
+            ? clamp(Number(existing.intimacy_count), 0, 10)
+            : hasActivityInTags || (existing.intimacy_type && existing.intimacy_type !== 'none')
+              ? 1
+              : 0,
+      emergency_pill: Boolean(existing.emergency_pill),
+    };
+
+    const bodyHtml = `
+      <div class="sex-counter-card">
+        <div class="sex-counter-copy">
+          <span class="sex-counter-title">Veces ese día</span>
+          <span class="sex-counter-sub">Toca una actividad o ajusta el contador</span>
+        </div>
+        <div class="sex-counter-pill" role="group" aria-label="Cantidad de veces ese día">
+          <button type="button" class="sex-counter-btn" data-sex-step="-1" aria-label="Disminuir veces">−</button>
+          <span class="sex-counter-val tabular" id="sexCountValue">${draft.count}</span>
+          <button type="button" class="sex-counter-btn is-plus" data-sex-step="1" aria-label="Aumentar veces">+</button>
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <h3 class="sheet-section-title">${iconSvg('heart-filled', 17)}<span>Actividad</span></h3>
+        <div class="tactile-pill-grid" role="group" aria-label="Actividad sexual">
+          ${INTIMACY_ACTIVITY_OPTIONS.map((opt) =>
+            renderTactilePillHtml({
+              attrName: 'data-sex-tag',
+              id: opt.id,
+              label: opt.label,
+              icon: opt.icon,
+              pressed: draft.tags.has(opt.id),
+              toneClass: opt.exclusive ? 'tone-muted' : '',
+            })
+          ).join('')}
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <h3 class="sheet-section-title">${iconSvg('flame', 17)}<span>Deseo sexual</span></h3>
+        <div class="tactile-pill-grid" role="group" aria-label="Nivel de deseo sexual">
+          ${DESIRE_OPTIONS.map((opt) =>
+            renderTactilePillHtml({
+              attrName: 'data-desire-tag',
+              id: opt.id,
+              label: opt.label,
+              icon: opt.icon,
+              pressed: draft.tags.has(opt.id),
+              toneClass: 'tone-orchid',
+            })
+          ).join('')}
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <div class="pill-toggle-card${draft.emergency_pill ? ' is-active' : ''}" id="sexPillCard">
+          <div class="pill-toggle-copy">
+            <span class="pill-toggle-title">Pastilla del día después</span>
+            <span class="pill-toggle-sub">Marca este ciclo como alterado para proteger tus predicciones.</span>
+          </div>
+          <label class="ios-switch is-amber">
+            <input type="checkbox" id="sexEmergencyPillInput" ${draft.emergency_pill ? 'checked' : ''} aria-label="Pastilla del día después" />
+            <span class="ios-switch-track"><span class="ios-switch-thumb"></span></span>
+          </label>
+        </div>
+      </div>
+    `;
+
+    const footerHtml = `
+      <div class="sheet-attribution">Se guardará como ${escapeHTML(store.getActorInfo().displayName)}</div>
+      <button type="button" class="btn btn-primary btn-full" id="saveSexSheetBtn">Guardar</button>
+    `;
+
+    this.open({
+      title: 'Sexo y deseo sexual',
+      subtitle: formatDateSubtitle(dateIso, meta?.cycleDay),
+      bodyHtml,
+      footerHtml,
+    });
+
+    const countValEl = this.bodyEl.querySelector('#sexCountValue');
+    const pillInput = this.bodyEl.querySelector('#sexEmergencyPillInput');
+    const pillCard = this.bodyEl.querySelector('#sexPillCard');
+
+    const syncUi = () => {
+      countValEl.textContent = String(draft.count);
+      this.bodyEl.querySelectorAll('[data-sex-tag]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(draft.tags.has(btn.dataset.sexTag)));
+      });
+      this.bodyEl.querySelectorAll('[data-desire-tag]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(draft.tags.has(btn.dataset.desireTag)));
+      });
+    };
+
+    const onBodyClick = (e) => {
+      const stepBtn = e.target.closest('[data-sex-step]');
+      if (stepBtn) {
+        const delta = Number(stepBtn.dataset.sexStep);
+        draft.count = clamp(draft.count + delta, 0, 10);
+        if (draft.count > 0) {
+          draft.tags.delete('no_sex');
+        } else {
+          // Count dropped to 0: clear activity tags while keeping desire tags
+          for (const id of SEX_ACTIVITY_TAG_IDS) draft.tags.delete(id);
+        }
+        syncUi();
+        return;
+      }
+
+      const tagBtn = e.target.closest('[data-sex-tag]');
+      if (tagBtn) {
+        const id = tagBtn.dataset.sexTag;
+        if (id === 'no_sex') {
+          const turningOn = !draft.tags.has('no_sex');
+          for (const actId of SEX_ACTIVITY_TAG_IDS) draft.tags.delete(actId);
+          if (turningOn) {
+            draft.tags.add('no_sex');
+            draft.count = 0;
+          } else {
+            draft.tags.delete('no_sex');
+          }
+        } else {
+          draft.tags.delete('no_sex');
+          if (draft.tags.has(id)) {
+            draft.tags.delete(id);
+            const stillHasActivity = [...draft.tags].some((t) => SEX_ACTIVITY_SET.has(t));
+            if (!stillHasActivity && draft.count === 1) {
+              draft.count = 0;
+            }
+          } else {
+            draft.tags.add(id);
+            if (draft.count === 0) draft.count = 1;
+          }
+        }
+        syncUi();
+        return;
+      }
+
+      const desireBtn = e.target.closest('[data-desire-tag]');
+      if (desireBtn) {
+        const id = desireBtn.dataset.desireTag;
+        const alreadySelected = draft.tags.has(id);
+        for (const dId of DESIRE_SET) draft.tags.delete(dId);
+        if (!alreadySelected) draft.tags.add(id);
+        syncUi();
+      }
+    };
+
+    const onPillChange = () => {
+      draft.emergency_pill = pillInput.checked;
+      pillCard.classList.toggle('is-active', draft.emergency_pill);
+    };
+
+    const saveBtn = this.footerEl.querySelector('#saveSexSheetBtn');
+    const onSave = async () => {
+      const finalTags = [...draft.tags];
+      const hasActivity = finalTags.some((t) => SEX_ACTIVITY_SET.has(t));
+      const finalCount = finalTags.includes('no_sex') ? 0 : draft.count;
+      const syncedType =
+        finalTags.includes('no_sex')
+          ? 'none'
+          : hasActivity || finalCount > 0
+            ? deriveIntimacyTypeFromTags(finalTags, finalCount, 'logged')
+            : null;
+
+      await store.saveDailyLog(dateIso, {
+        intimacy_type: syncedType,
+        intimacy_count: finalCount,
+        intimacy_tags: finalTags,
+        emergency_pill: draft.emergency_pill,
+      });
+
+      this.close();
+      store.notifyToast(
+        draft.emergency_pill
+          ? 'Guardado · Ciclo marcado con pastilla de emergencia'
+          : finalCount > 1
+            ? `Guardado (${finalCount} veces registradas)`
+            : 'Registro de relaciones guardado',
+        draft.emergency_pill ? 'amber' : 'sync'
+      );
+    };
+
+    this.bodyEl.addEventListener('click', onBodyClick);
+    pillInput.addEventListener('change', onPillChange);
+    saveBtn.addEventListener('click', onSave);
+
+    this.activeSheetCleanup = () => {
+      this.bodyEl.removeEventListener('click', onBodyClick);
+      pillInput.removeEventListener('change', onPillChange);
+      saveBtn.removeEventListener('click', onSave);
+    };
+  }
+
+  /* --------------------------------------------------------------------------
+     Sheet 2: Expressive "Síntomas y estado de ánimo" Sheet
+     -------------------------------------------------------------------------- */
+
+  openSymptomsSheet(dateIso) {
+    const existing = store.dailyLogsMap[dateIso] || {};
+    const meta = store.predictions.dateMeta[dateIso];
+    const draft = {
+      symptoms: new Set(existing.symptoms || []),
+      moods: new Set(existing.moods || []),
+    };
+
+    const bodyHtml = `
+      <div class="sheet-section">
+        <h3 class="sheet-section-title">${iconSvg('bolt', 17)}<span>Síntomas físicos</span></h3>
+        <div class="tactile-pill-grid" role="group" aria-label="Síntomas físicos">
+          ${SYMPTOM_OPTIONS.map((opt) =>
+            renderTactilePillHtml({
+              attrName: 'data-sym-tag',
+              id: opt.id,
+              label: opt.label,
+              icon: opt.icon,
+              pressed: draft.symptoms.has(opt.id),
+            })
+          ).join('')}
+        </div>
+      </div>
+
+      <div class="sheet-section">
+        <h3 class="sheet-section-title">${iconSvg('sparkles', 17)}<span>Estado de ánimo</span></h3>
+        <div class="tactile-pill-grid" role="group" aria-label="Estado de ánimo">
+          ${MOOD_OPTIONS.map((opt) =>
+            renderTactilePillHtml({
+              attrName: 'data-mood-tag',
+              id: opt.id,
+              label: opt.label,
+              icon: opt.icon,
+              pressed: draft.moods.has(opt.id),
+              toneClass: 'tone-orchid',
+            })
+          ).join('')}
+        </div>
+      </div>
+    `;
+
+    const footerHtml = `
+      <div class="sheet-attribution">Se guardará como ${escapeHTML(store.getActorInfo().displayName)}</div>
+      <button type="button" class="btn btn-primary btn-full" id="saveSymptomsBtn">Guardar síntomas</button>
+    `;
+
+    this.open({
+      title: 'Síntomas y ánimo',
+      subtitle: formatDateSubtitle(dateIso, meta?.cycleDay),
+      bodyHtml,
+      footerHtml,
+    });
+
+    const onBodyClick = (e) => {
+      const symBtn = e.target.closest('[data-sym-tag]');
+      if (symBtn) {
+        const id = symBtn.dataset.symTag;
+        if (draft.symptoms.has(id)) draft.symptoms.delete(id);
+        else draft.symptoms.add(id);
+        symBtn.setAttribute('aria-pressed', String(draft.symptoms.has(id)));
+        return;
+      }
+
+      const moodBtn = e.target.closest('[data-mood-tag]');
+      if (moodBtn) {
+        const id = moodBtn.dataset.moodTag;
+        if (draft.moods.has(id)) draft.moods.delete(id);
+        else draft.moods.add(id);
+        moodBtn.setAttribute('aria-pressed', String(draft.moods.has(id)));
+      }
+    };
+
+    const saveBtn = this.footerEl.querySelector('#saveSymptomsBtn');
+    const onSave = async () => {
+      await store.saveDailyLog(dateIso, {
+        symptoms: [...draft.symptoms],
+        moods: [...draft.moods],
+      });
+      this.close();
+      store.notifyToast(`Síntomas guardados para el ${formatSpanishDayHeader(dateIso)}`, 'sync');
+    };
+
+    this.bodyEl.addEventListener('click', onBodyClick);
+    saveBtn.addEventListener('click', onSave);
+
+    this.activeSheetCleanup = () => {
+      this.bodyEl.removeEventListener('click', onBodyClick);
+      saveBtn.removeEventListener('click', onSave);
+    };
+  }
+
+  /* --------------------------------------------------------------------------
+     Sheet 3: "Revisión diaria" Full Day Detail Sheet
+     (Spotting / Period / Withdrawal + Intimate Health & Medication + Quick Sex + Notes)
      -------------------------------------------------------------------------- */
 
   openDaySheet(dateIso, focusSection = null) {
@@ -351,6 +776,8 @@ export class SheetController {
       bleeding_type: null,
       flow_level: null,
       intimacy_type: null,
+      intimacy_count: 0,
+      intimacy_tags: [],
       emergency_pill: false,
       symptoms: [],
       moods: [],
@@ -377,7 +804,6 @@ export class SheetController {
         existing.flow_level && existing.flow_level !== 'spotting'
           ? existing.flow_level
           : 'medium',
-      intimacy_type: existing.intimacy_type || null,
       emergency_pill: Boolean(existing.emergency_pill),
       symptoms: new Set(existing.symptoms || []),
       moods: new Set(existing.moods || []),
@@ -388,15 +814,25 @@ export class SheetController {
     };
 
     const dayHeader = formatSpanishDayHeader(dateIso);
-    const cycleDayLabel = meta?.cycleDay ? `Día ${meta.cycleDay} del ciclo` : formatSpanishFullDate(dateIso);
-    const title = `${dayHeader} · ${cycleDayLabel}`;
-    const subtitle = meta?.cycleDay ? formatSpanishFullDate(dateIso) : '';
+    const title = `Revisión · ${dayHeader}`;
+    const subtitle = formatDateSubtitle(dateIso, meta?.cycleDay);
 
-    // Preserve legacy 'logged' intimacy option when inspecting imported Flo entries
-    const intimacyOptions =
-      draft.intimacy_type === 'logged'
-        ? [{ id: 'logged', label: 'Registrado (Flo)' }, ...INTIMACY_OPTIONS]
-        : INTIMACY_OPTIONS;
+    // Compact summary of intimacy on this date with 1-tap open into Sex Sheet
+    const sexSummaryParts = [];
+    if (existing.intimacy_count > 0) {
+      sexSummaryParts.push(
+        existing.intimacy_count === 1 ? '1 vez' : `${existing.intimacy_count} veces`
+      );
+    }
+    if (Array.isArray(existing.intimacy_tags) && existing.intimacy_tags.length > 0) {
+      sexSummaryParts.push(
+        ...existing.intimacy_tags.slice(0, 2).map((t) => INTIMACY_TAG_LABELS[t] || t)
+      );
+    } else if (existing.intimacy_type && existing.intimacy_type !== 'none') {
+      sexSummaryParts.push(INTIMACY_LABELS[existing.intimacy_type] || 'Registrado');
+    }
+    const sexSummaryText =
+      sexSummaryParts.length > 0 ? sexSummaryParts.join(' · ') : 'Sin registro · Toca para añadir';
 
     const bodyHtml = `
       <div class="sheet-section" data-section="flow">
@@ -424,7 +860,7 @@ export class SheetController {
         <div class="pill-toggle-card${draft.is_withdrawal ? ' is-active' : ''}" id="dayWithdrawalCard">
           <div class="pill-toggle-copy">
             <span class="pill-toggle-title">Sangrado por pastilla / retirada</span>
-            <span class="pill-toggle-sub">No reinicia tu Día 1 normal ni contamina las estadísticas del ciclo.</span>
+            <span class="pill-toggle-sub">No reinicia tu Día 1 normal ni contamina las estadísticas.</span>
           </div>
           <label class="ios-switch is-amber">
             <input type="checkbox" id="dayWithdrawalInput" ${draft.is_withdrawal ? 'checked' : ''} aria-label="Sangrado por pastilla o retirada" />
@@ -433,24 +869,20 @@ export class SheetController {
         </div>
       </div>
 
-      <div class="sheet-section" data-section="intimacy">
-        <h3 class="sheet-section-title">${iconSvg('heart', 17)}<span>Relaciones</span></h3>
-        <div class="chip-grid" role="group" aria-label="Registro de relaciones">
-          ${intimacyOptions.map((opt) => {
-            const selected = draft.intimacy_type === opt.id;
-            return `<button type="button" class="chip" data-intimacy-val="${opt.id ?? ''}" aria-pressed="${selected}">${opt.label}</button>`;
-          }).join('')}
-        </div>
-      </div>
-
       <div class="sheet-section" data-section="health">
         <h3 class="sheet-section-title">${iconSvg('medical', 17)}<span>Salud íntima y medicación</span></h3>
         <p class="sheet-section-hint">Registro clínico personal · Excluido de los cálculos del ciclo.</p>
-        <div class="chip-grid" role="group" aria-label="Indicadores de salud íntima">
-          ${HEALTH_TAG_OPTIONS.map((opt) => {
-            const selected = draft.health_tags.has(opt.id);
-            return `<button type="button" class="chip tone-health" data-health-val="${opt.id}" aria-pressed="${selected}">${opt.label}</button>`;
-          }).join('')}
+        <div class="tactile-pill-grid" role="group" aria-label="Indicadores de salud íntima">
+          ${HEALTH_TAG_OPTIONS.map((opt) =>
+            renderTactilePillHtml({
+              attrName: 'data-health-val',
+              id: opt.id,
+              label: opt.label,
+              icon: opt.icon,
+              pressed: draft.health_tags.has(opt.id),
+              toneClass: 'tone-health',
+            })
+          ).join('')}
         </div>
         <div class="field-group">
           <label class="field-label" for="dayMedicationInput">Medicamento / dosis</label>
@@ -458,6 +890,22 @@ export class SheetController {
             placeholder="Ej: óvulos, antibiótico, analgésico…"
             value="${escapeHTML(draft.medication_notes)}" />
         </div>
+      </div>
+
+      <div class="sheet-section" data-section="intimacy">
+        <button type="button" class="surface-card" id="openSexFromDayBtn"
+          style="display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;width:100%;">
+          <span style="display:flex;align-items:center;gap:10px;min-width:0;">
+            <span class="tactile-pill-icon" style="background:var(--accent-period-soft);color:var(--raw-coral-300);">
+              ${iconSvg('heart-filled', 17)}
+            </span>
+            <span style="min-width:0;">
+              <span class="settings-row-label" style="display:block;">Sexo y deseo sexual</span>
+              <span class="settings-row-desc" style="display:block;">${escapeHTML(sexSummaryText)}</span>
+            </span>
+          </span>
+          ${iconSvg('chevron-right', 18)}
+        </button>
       </div>
 
       <div class="sheet-section" data-section="pill">
@@ -474,22 +922,33 @@ export class SheetController {
       </div>
 
       <div class="sheet-section" data-section="symptoms">
-        <h3 class="sheet-section-title">${iconSvg('plus', 17)}<span>Síntomas</span></h3>
-        <div class="chip-grid" role="group" aria-label="Síntomas del día">
-          ${SYMPTOM_OPTIONS.map((opt) => {
-            const selected = draft.symptoms.has(opt.id);
-            return `<button type="button" class="chip" data-symptom-val="${opt.id}" aria-pressed="${selected}">${opt.label}</button>`;
-          }).join('')}
+        <h3 class="sheet-section-title">${iconSvg('bolt', 17)}<span>Síntomas</span></h3>
+        <div class="tactile-pill-grid" role="group" aria-label="Síntomas del día">
+          ${SYMPTOM_OPTIONS.map((opt) =>
+            renderTactilePillHtml({
+              attrName: 'data-symptom-val',
+              id: opt.id,
+              label: opt.label,
+              icon: opt.icon,
+              pressed: draft.symptoms.has(opt.id),
+            })
+          ).join('')}
         </div>
       </div>
 
       <div class="sheet-section" data-section="moods">
         <h3 class="sheet-section-title">${iconSvg('sparkles', 17)}<span>Estado de ánimo</span></h3>
-        <div class="chip-grid" role="group" aria-label="Estado de ánimo">
-          ${MOOD_OPTIONS.map((opt) => {
-            const selected = draft.moods.has(opt.id);
-            return `<button type="button" class="chip tone-fertile" data-mood-val="${opt.id}" aria-pressed="${selected}">${opt.label}</button>`;
-          }).join('')}
+        <div class="tactile-pill-grid" role="group" aria-label="Estado de ánimo">
+          ${MOOD_OPTIONS.map((opt) =>
+            renderTactilePillHtml({
+              attrName: 'data-mood-val',
+              id: opt.id,
+              label: opt.label,
+              icon: opt.icon,
+              pressed: draft.moods.has(opt.id),
+              toneClass: 'tone-orchid',
+            })
+          ).join('')}
         </div>
       </div>
 
@@ -546,6 +1005,11 @@ export class SheetController {
     };
 
     const onBodyClick = (e) => {
+      if (e.target.closest('#openSexFromDayBtn')) {
+        this.openSexSheet(dateIso);
+        return;
+      }
+
       const modeBtn = e.target.closest('[data-bleed-mode]');
       if (modeBtn) {
         const nextMode = modeBtn.dataset.bleedMode;
@@ -561,16 +1025,6 @@ export class SheetController {
       if (pFlowBtn) {
         draft.period_flow = pFlowBtn.dataset.periodFlow || 'medium';
         syncBleedingUi();
-        return;
-      }
-
-      const intBtn = e.target.closest('[data-intimacy-val]');
-      if (intBtn) {
-        const val = intBtn.dataset.intimacyVal || null;
-        draft.intimacy_type = val;
-        this.bodyEl.querySelectorAll('[data-intimacy-val]').forEach((b) => {
-          b.setAttribute('aria-pressed', String((b.dataset.intimacyVal || null) === val));
-        });
         return;
       }
 
@@ -637,7 +1091,6 @@ export class SheetController {
         is_period: isPeriod,
         bleeding_type: bleedingType,
         flow_level: flowLevel,
-        intimacy_type: draft.intimacy_type,
         emergency_pill: draft.emergency_pill,
         symptoms: [...draft.symptoms],
         moods: [...draft.moods],
@@ -678,7 +1131,49 @@ export class SheetController {
   }
 
   /* --------------------------------------------------------------------------
-     Sheet 2: Quick History Bulk Period Range Entry
+     Sheet 4: Pregnancy-Chance Informational Popover Sheet
+     -------------------------------------------------------------------------- */
+
+  openChanceInfoSheet(insight, contraceptiveMeta = null) {
+    const bodyHtml = `
+      <div class="surface-card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="settings-row-label">${escapeHTML(insight?.contextPill?.label || 'Estimación informativa')}</div>
+        <p class="iud-info-note">
+          Las estimaciones de ventana fértil y ovulación de Cylo se calculan con base en el historial de ciclos y son únicamente informativas. El calendario <strong>no es un método anticonceptivo</strong> ni sustituye asesoría médica.
+        </p>
+      </div>
+      ${
+        contraceptiveMeta?.isInAdaptation
+          ? `<div class="iud-info-card" role="status">
+               <div class="iud-info-head tabular">${iconSvg('shield', 16)}<span>${escapeHTML(contraceptiveMeta.pillLabel)}</span></div>
+               <p class="iud-info-note">${escapeHTML(contraceptiveMeta.noteText)}</p>
+             </div>`
+          : ''
+      }
+      <p class="sheet-section-hint">
+        Puedes consultar el pronóstico EWMA, la ventana reciente y el rango extendido P10–P90 en la pestaña <strong>Análisis</strong>.
+      </p>
+    `;
+
+    const footerHtml = `
+      <button type="button" class="btn btn-primary btn-full" id="closeChanceInfoBtn">Entendido</button>
+    `;
+
+    this.open({
+      title: 'Sobre esta estimación',
+      subtitle: formatSpanishFullDate(insight?.date || getTodayISO()),
+      bodyHtml,
+      footerHtml,
+    });
+
+    const okBtn = this.footerEl.querySelector('#closeChanceInfoBtn');
+    const onClose = () => this.close();
+    okBtn.addEventListener('click', onClose);
+    this.activeSheetCleanup = () => okBtn.removeEventListener('click', onClose);
+  }
+
+  /* --------------------------------------------------------------------------
+     Sheet 5: Quick History Bulk Period Range Entry
      -------------------------------------------------------------------------- */
 
   openQuickHistorySheet() {
@@ -766,7 +1261,7 @@ export class SheetController {
   }
 
   /* --------------------------------------------------------------------------
-     Sheet 3: JSON Backup Import & 1-Click Initial Seed Loader
+     Sheet 6: JSON Backup Import & 1-Click Initial Seed Loader
      -------------------------------------------------------------------------- */
 
   openImportJsonSheet() {
