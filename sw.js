@@ -1,10 +1,10 @@
-/* ============================================================================
-   Cylo Service Worker — Offline-First App Shell Caching (GitHub Pages & iOS Safe)
+﻿/* ============================================================================
+   Cylo Service Worker â€” Offline-First App Shell Caching (GitHub Pages & iOS Safe)
    Strictly relative ./ asset paths; excludes optional private seed data and
    never caches Supabase Auth, PostgREST, or Realtime endpoints.
    ============================================================================ */
 
-const CACHE_NAME = 'cylo-shell-v7';
+const CACHE_NAME = 'cylo-shell-v8';
 
 const APP_SHELL_ASSETS = [
   './',

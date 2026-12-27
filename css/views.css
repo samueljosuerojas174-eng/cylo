@@ -401,7 +401,7 @@ body[data-phase="altered"] {
   grid-template-columns: repeat(7, 1fr);
   gap: 2px;
   will-change: transform;
-  transition: transform 240ms var(--ease-out);
+  transition: transform 420ms var(--ease-spring-soft);
 }
 
 .week-strip.is-swiping {
@@ -675,18 +675,50 @@ body[data-phase="altered"] {
 
 /* Single crisp hairline perimeter (~55% opacity) */
 .hero-ring-track {
-  stroke-width: 2.6;
-  stroke-opacity: 0.5;
+  stroke-width: 4.5;
+  stroke-opacity: 0.42;
   stroke-linecap: round;
 }
 
 /* Slender progress arc on the same perimeter */
 .hero-ring-progress {
   fill: none;
-  stroke-width: 4.75;
+  stroke-width: 8;
   stroke-linecap: round;
   stroke-linejoin: round;
   transition: stroke-dashoffset 520ms var(--ease-out);
+  animation: cyloArcDraw 900ms var(--ease-spring) both;
+}
+
+/* Bouncy mount: arc springs to its value, orb pops, bead lands after the arc */
+@keyframes cyloArcDraw {
+  from { stroke-dashoffset: var(--arc-c); }
+}
+
+.hero-ring-bead {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: cyloBeadIn 520ms var(--ease-spring) 420ms both;
+}
+
+@keyframes cyloBeadIn {
+  from { opacity: 0; transform: scale(0.2); }
+}
+
+.hero-ring-wrap {
+  animation: cyloOrbPop 640ms var(--ease-spring) both;
+}
+
+@keyframes cyloOrbPop {
+  from { transform: scale(0.94); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-ring-progress,
+  .hero-ring-bead,
+  .hero-ring-wrap {
+    animation: none !important;
+  }
 }
 
 .hero-ring-center {
@@ -922,11 +954,14 @@ body[data-phase="altered"] {
   align-items: center;
   gap: 8px;
   padding: 4px 2px;
-  transition: transform var(--dur-press) var(--ease-out);
+  /* Springy release; the press itself is quick (see :active) */
+  transition: transform 460ms var(--ease-spring);
 }
 
 .quick-action-btn:active {
-  transform: scale(0.94);
+  transform: scale(0.9);
+  transition-duration: var(--dur-press);
+  transition-timing-function: var(--ease-out);
 }
 
 .quick-action-circle {

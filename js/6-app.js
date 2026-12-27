@@ -962,11 +962,14 @@ class CyloApp {
                 stroke="url(#${strokeGradId})"
                 stroke-dasharray="${circumference.toFixed(2)}"
                 stroke-dashoffset="${dashOffset.toFixed(2)}"
+                style="--arc-c: ${circumference.toFixed(2)}"
                 filter="url(#arcGlow)"
               />
               <!-- Delicate glowing endpoint dot -->
-              <circle cx="${beadX.toFixed(1)}" cy="${beadY.toFixed(1)}" r="4.2" fill="${beadFill}" filter="url(#beadGlow)" />
-              <circle cx="${beadX.toFixed(1)}" cy="${beadY.toFixed(1)}" r="1.8" fill="#FFFFFF" />
+              <g class="hero-ring-bead">
+                <circle cx="${beadX.toFixed(1)}" cy="${beadY.toFixed(1)}" r="6.4" fill="${beadFill}" filter="url(#beadGlow)" />
+                <circle cx="${beadX.toFixed(1)}" cy="${beadY.toFixed(1)}" r="2.6" fill="#FFFFFF" />
+              </g>
             </svg>
 
             <div class="hero-ring-center">
