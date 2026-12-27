@@ -675,15 +675,17 @@ body[data-phase="altered"] {
 
 /* Single crisp hairline perimeter (~55% opacity) */
 .hero-ring-track {
-  stroke-width: 1.6;
-  stroke-opacity: 0.55;
+  stroke-width: 2.6;
+  stroke-opacity: 0.5;
+  stroke-linecap: round;
 }
 
 /* Slender progress arc on the same perimeter */
 .hero-ring-progress {
   fill: none;
-  stroke-width: 3.25;
+  stroke-width: 4.75;
   stroke-linecap: round;
+  stroke-linejoin: round;
   transition: stroke-dashoffset 520ms var(--ease-out);
 }
 
