@@ -36,7 +36,7 @@ import { computeContraceptiveMeta, getDayInsight } from './3-prediction.js';
 import {
   CalendarController,
   renderIntimacyMarkerHtml,
-  scrollWindowInstant,
+  scrollPanelInstant,
 } from './4-calendar.js';
 import { SheetController } from './5-ui-sheets.js';
 
@@ -159,12 +159,20 @@ function formatTopHeaderDate(iso, todayIso) {
   return { long: `${short}. ${yr}`, short: `${short}. ${yr}` };
 }
 
+const TAB_ORDER = ['today', 'calendar', 'insights', 'profile'];
+
 class CyloApp {
   constructor() {
     this.activeTab = 'today'; // 'today' | 'calendar' | 'insights' | 'profile'
+    this.activeTabIndex = 0;
+    this.hasInitialLayout = false;
+    this.dirtyPanels = { today: true, calendar: true, insights: true, profile: true };
+    this.renderedPanels = { today: false, calendar: false, insights: false, profile: false };
     this.selectedDate = getTodayISO();
     this.weekOffset = 0; // 0 = week containing today; -1 = prev week; +1 = next week
     this.weekSwipeSuppressClick = false;
+    this.pagerSwipeSuppressClick = false;
+    this.dockScrubSuppressClick = false;
     this.selectedChartIndex = null;
     this.toastTimer = null;
 
@@ -172,6 +180,7 @@ class CyloApp {
     this.appShellEl = document.getElementById('appShell');
     this.toastRegionEl = document.getElementById('toastRegion');
     this.toastPillEl = document.getElementById('toastPill');
+    this.tabDockEl = document.getElementById('tabDock');
 
     this.panels = {
       today: document.getElementById('viewToday'),
@@ -180,6 +189,8 @@ class CyloApp {
       profile: document.getElementById('viewProfile'),
     };
 
+    this.setupPagerAndDock();
+
     this.sheet = new SheetController(document.getElementById('sheetRoot'));
     this.calendar = new CalendarController(this.panels.calendar, {
       onSelectDay: (dateIso) => this.sheet.openDaySheet(dateIso),
@@ -187,10 +198,135 @@ class CyloApp {
     });
 
     this.bindGlobalControls();
+    this.bindDockScrubbing();
+    this.bindPagerSwipe();
     this.bindAuthEvents();
     this.bindTodayEvents();
     this.bindInsightsEvents();
     this.bindProfileEvents();
+  }
+
+  setupPagerAndDock() {
+    const mainEl = this.panels.today?.parentElement || null;
+    this.appMainEl = mainEl;
+
+    if (mainEl) {
+      let pagerEl = mainEl.querySelector('.views-pager');
+      if (!pagerEl) {
+        pagerEl = document.createElement('div');
+        pagerEl.className = 'views-pager is-instant';
+        mainEl.appendChild(pagerEl);
+      }
+      TAB_ORDER.forEach((key) => {
+        const panel = this.panels[key];
+        if (!panel) return;
+        panel.hidden = false;
+        pagerEl.appendChild(panel);
+      });
+      this.pagerEl = pagerEl;
+      this.pagerEl.style.transform = 'translate3d(0%, 0, 0)';
+      requestAnimationFrame(() => this.pagerEl?.classList.remove('is-instant'));
+    }
+
+    this.tabButtons = TAB_ORDER.map(
+      (name) => this.tabDockEl?.querySelector(`[data-tab="${name}"]`) || null
+    );
+
+    if (this.tabDockEl) {
+      let indicatorEl = this.tabDockEl.querySelector('.tab-dock-indicator');
+      if (!indicatorEl) {
+        indicatorEl = document.createElement('div');
+        indicatorEl.className = 'tab-dock-indicator is-instant';
+        indicatorEl.setAttribute('aria-hidden', 'true');
+        this.tabDockEl.prepend(indicatorEl);
+      }
+      this.tabDockEl.classList.add('has-indicator');
+      this.dockIndicatorEl = indicatorEl;
+      this.setDockIndicatorPosition(0, { immediate: false });
+      requestAnimationFrame(() => this.dockIndicatorEl?.classList.remove('is-instant'));
+    }
+
+    this.syncTabAccessibility(this.activeTab);
+  }
+
+  isOverlayOrSheetOpen() {
+    const sheetRoot = document.getElementById('sheetRoot');
+    if (sheetRoot && sheetRoot.classList.contains('is-open')) return true;
+    if (this.authOverlayEl && !this.authOverlayEl.hidden) return true;
+    const splashEl = document.getElementById('splashScreen');
+    if (splashEl && !splashEl.hidden) return true;
+    return false;
+  }
+
+  getDockMetrics() {
+    const btn0 = this.tabButtons?.[0];
+    const btnLast = this.tabButtons?.[TAB_ORDER.length - 1];
+    const dockRect = this.tabDockEl?.getBoundingClientRect() || { left: 0, width: 347 };
+    const startOffset = btn0 ? btn0.offsetLeft : 6;
+    const btnWidth = btn0 && btn0.offsetWidth > 0 ? btn0.offsetWidth : (dockRect.width - 24) / 4;
+    const maxTravel =
+      btn0 && btnLast && btnLast.offsetLeft > btn0.offsetLeft
+        ? btnLast.offsetLeft - btn0.offsetLeft
+        : Math.max(0, (btnWidth + 4) * (TAB_ORDER.length - 1));
+    const step = maxTravel / (TAB_ORDER.length - 1);
+    return { dockRect, startOffset, btnWidth, maxTravel, step };
+  }
+
+  setDockIndicatorPosition(indexOrFloat, { immediate = false, clampToDock = false } = {}) {
+    if (!this.dockIndicatorEl) return;
+    if (immediate) {
+      const { maxTravel, step } = this.getDockMetrics();
+      const rawX = indexOrFloat * step;
+      const clampedX = clampToDock ? clamp(rawX, 0, maxTravel) : clamp(rawX, -6, maxTravel + 6);
+      this.dockIndicatorEl.style.transform = `translate3d(${clampedX.toFixed(2)}px, 0, 0)`;
+      return;
+    }
+    const idx = clamp(Math.round(indexOrFloat), 0, TAB_ORDER.length - 1);
+    this.dockIndicatorEl.style.transform = `translate3d(calc(${idx * 100}% + ${idx * 4}px), 0, 0)`;
+  }
+
+  syncTabAccessibility(tabName) {
+    if (this.tabDockEl) {
+      this.tabDockEl.querySelectorAll('[data-tab]').forEach((btn) => {
+        btn.setAttribute('aria-selected', String(btn.dataset.tab === tabName));
+      });
+    }
+
+    TAB_ORDER.forEach((key) => {
+      const panel = this.panels[key];
+      if (!panel) return;
+      const active = key === tabName;
+      panel.hidden = false;
+      panel.classList.toggle('is-active', active);
+      panel.setAttribute('aria-hidden', String(!active));
+      if ('inert' in panel) panel.inert = !active;
+    });
+  }
+
+  preparePanelForEntry(tabName, options = {}) {
+    if (!this.panels[tabName]) return;
+
+    if (tabName === 'calendar') {
+      if (options.jumpToday) {
+        this.calendar.subView = 'month';
+      }
+      if (!this.renderedPanels.calendar || this.dirtyPanels.calendar || options.jumpToday) {
+        this.calendar.render({ preserveScroll: false });
+        this.renderedPanels.calendar = true;
+        this.dirtyPanels.calendar = false;
+      }
+      // Pre-position synchronously at current month before sliding into Calendar
+      this.calendar.positionOnEnter();
+      return;
+    }
+
+    if (!this.renderedPanels[tabName] || this.dirtyPanels[tabName]) {
+      if (tabName === 'today') this.renderToday();
+      else if (tabName === 'insights') this.renderInsights();
+      else if (tabName === 'profile') this.renderProfile();
+      this.renderedPanels[tabName] = true;
+      this.dirtyPanels[tabName] = false;
+    }
   }
 
   async start() {
@@ -224,7 +360,12 @@ class CyloApp {
      -------------------------------------------------------------------------- */
 
   bindGlobalControls() {
-    document.getElementById('tabDock').addEventListener('click', (e) => {
+    this.tabDockEl.addEventListener('click', (e) => {
+      if (this.dockScrubSuppressClick) {
+        this.dockScrubSuppressClick = false;
+        e.preventDefault();
+        return;
+      }
       const btn = e.target.closest('[data-tab]');
       if (!btn) return;
       this.switchTab(btn.dataset.tab);
@@ -239,35 +380,393 @@ class CyloApp {
     });
   }
 
+  bindDockScrubbing() {
+    if (!this.tabDockEl) return;
+
+    const SCRUB_THRESHOLD_PX = 8;
+    const scrub = {
+      active: false,
+      scrubbing: false,
+      pointerId: null,
+      startX: 0,
+      metrics: null,
+    };
+
+    this.tabDockEl.addEventListener('pointerdown', (e) => {
+      if (e.button > 0 || scrub.active || this.isOverlayOrSheetOpen()) return;
+      scrub.active = true;
+      scrub.scrubbing = false;
+      scrub.pointerId = e.pointerId;
+      scrub.startX = e.clientX;
+      scrub.metrics = this.getDockMetrics();
+    });
+
+    this.tabDockEl.addEventListener('pointermove', (e) => {
+      if (!scrub.active || e.pointerId !== scrub.pointerId) return;
+      const dx = e.clientX - scrub.startX;
+
+      if (!scrub.scrubbing) {
+        if (Math.abs(dx) < SCRUB_THRESHOLD_PX) return;
+        scrub.scrubbing = true;
+        scrub.metrics = this.getDockMetrics();
+        this.dockIndicatorEl?.classList.add('is-scrubbing');
+        try {
+          this.tabDockEl.setPointerCapture(e.pointerId);
+        } catch {
+          // Pointer capture may not be supported on synthetic events
+        }
+      }
+
+      const { dockRect, startOffset, btnWidth, maxTravel, step } = scrub.metrics;
+      const relX = clamp(e.clientX - dockRect.left - startOffset - btnWidth / 2, 0, maxTravel);
+      if (this.dockIndicatorEl) {
+        this.dockIndicatorEl.style.transform = `translate3d(${relX.toFixed(2)}px, 0, 0)`;
+      }
+
+      const targetIdx = step > 0 ? clamp(Math.round(relX / step), 0, TAB_ORDER.length - 1) : 0;
+      if (targetIdx !== this.activeTabIndex) {
+        if (navigator.vibrate) navigator.vibrate(6);
+        this.switchTab(TAB_ORDER[targetIdx], { skipIndicatorMove: true });
+      }
+    });
+
+    const endScrub = (e) => {
+      if (!scrub.active || e.pointerId !== scrub.pointerId) return;
+      const wasScrubbing = scrub.scrubbing;
+      scrub.active = false;
+      scrub.scrubbing = false;
+      scrub.pointerId = null;
+
+      if (!wasScrubbing) return;
+
+      this.dockScrubSuppressClick = true;
+      setTimeout(() => {
+        this.dockScrubSuppressClick = false;
+      }, 120);
+
+      if (this.dockIndicatorEl) {
+        this.dockIndicatorEl.classList.remove('is-scrubbing');
+        void this.dockIndicatorEl.offsetWidth;
+        this.setDockIndicatorPosition(this.activeTabIndex, { immediate: false });
+      }
+    };
+
+    this.tabDockEl.addEventListener('pointerup', endScrub);
+    this.tabDockEl.addEventListener('pointercancel', endScrub);
+  }
+
+  shouldIgnorePagerGesture(target) {
+    if (!target || !(target instanceof Element)) return true;
+    if (this.isOverlayOrSheetOpen()) return true;
+
+    if (
+      target.closest(
+        '#sheetRoot, .sheet-root, .sheet-panel, #authOverlay, #splashScreen, #tabDock, .tab-dock-wrap'
+      )
+    ) {
+      return true;
+    }
+
+    // Protect Hoy week strip swiping
+    if (
+      target.closest(
+        '.week-strip-shell, .week-strip-viewport, .week-strip, #weekStripViewport, #weekStripTrack'
+      )
+    ) {
+      return true;
+    }
+
+    // Protect native form controls and switches
+    if (
+      target.closest(
+        'input, select, textarea, option, label.ios-switch, .ios-switch, [contenteditable="true"]'
+      )
+    ) {
+      return true;
+    }
+
+    // Protect horizontal scroll regions (e.g. Insights bar chart)
+    if (target.closest('.chart-scroll, #insightsChartScroll')) {
+      return true;
+    }
+
+    let el = target;
+    while (el && el !== this.appMainEl && el !== document.body) {
+      if (el.scrollWidth > el.clientWidth + 2) {
+        const ox = window.getComputedStyle(el).overflowX;
+        if (ox === 'auto' || ox === 'scroll' || ox === 'overlay') {
+          return true;
+        }
+      }
+      el = el.parentElement;
+    }
+
+    return false;
+  }
+
+  bindPagerSwipe() {
+    if (!this.appMainEl || !this.pagerEl) return;
+
+    const maxIdx = TAB_ORDER.length - 1;
+    const drag = {
+      active: false,
+      axis: null, // null | 'x' | 'y'
+      pointerId: null,
+      startX: 0,
+      startY: 0,
+      lockStartX: 0,
+      basePx: 0,
+      appliedDx: 0,
+      lastX: 0,
+      lastTime: 0,
+      velocityX: 0,
+      pageWidth: 375,
+      startIndex: 0,
+      preparedNeighbor: null,
+    };
+
+    // Suppress accidental click on a card/button right after completing a horizontal swipe
+    this.appMainEl.addEventListener(
+      'click',
+      (e) => {
+        if (!this.pagerSwipeSuppressClick) return;
+        this.pagerSwipeSuppressClick = false;
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      true
+    );
+
+    const cancelMultiTouch = (e) => {
+      if (!drag.active || e.touches.length <= 1) return;
+      const wasX = drag.axis === 'x';
+      drag.active = false;
+      drag.axis = null;
+      drag.pointerId = null;
+      if (wasX) {
+        this.pagerEl.classList.remove('is-dragging');
+        this.dockIndicatorEl?.classList.remove('is-scrubbing');
+        void this.pagerEl.offsetWidth;
+        this.switchTab(TAB_ORDER[this.activeTabIndex], { fromGesture: true, skipPrepare: true });
+      }
+    };
+
+    this.appMainEl.addEventListener('touchstart', cancelMultiTouch, { passive: true });
+    this.appMainEl.addEventListener(
+      'touchmove',
+      (e) => {
+        if (drag.active && drag.axis === 'x' && e.cancelable) {
+          e.preventDefault();
+        }
+      },
+      { passive: false }
+    );
+
+    this.appMainEl.addEventListener('pointerdown', (e) => {
+      if (e.button > 0 || drag.active || this.shouldIgnorePagerGesture(e.target)) return;
+      drag.active = true;
+      drag.axis = null;
+      drag.pointerId = e.pointerId;
+      drag.startX = e.clientX;
+      drag.startY = e.clientY;
+      drag.lockStartX = e.clientX;
+      drag.appliedDx = 0;
+      drag.lastX = e.clientX;
+      drag.lastTime = performance.now();
+      drag.velocityX = 0;
+      drag.pageWidth = this.appMainEl.clientWidth || window.innerWidth || 375;
+      drag.startIndex = this.activeTabIndex;
+      drag.basePx = -drag.startIndex * drag.pageWidth;
+      drag.preparedNeighbor = null;
+    });
+
+    this.appMainEl.addEventListener('pointermove', (e) => {
+      if (!drag.active || e.pointerId !== drag.pointerId) return;
+
+      const dx = e.clientX - drag.startX;
+      const dy = e.clientY - drag.startY;
+
+      if (drag.axis === null) {
+        // Vertical scroll wins immediately with zero horizontal interference
+        if (Math.abs(dy) >= 8 && Math.abs(dy) >= Math.abs(dx)) {
+          drag.axis = 'y';
+          drag.active = false;
+          drag.pointerId = null;
+          return;
+        }
+
+        if (Math.abs(dx) >= 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          drag.axis = 'x';
+          drag.lockStartX = e.clientX;
+          drag.lastX = e.clientX;
+          drag.lastTime = performance.now();
+          drag.velocityX = 0;
+
+          // Catch mid-transition position seamlessly if interrupting a running glide
+          try {
+            const matrix = new DOMMatrixReadOnly(window.getComputedStyle(this.pagerEl).transform);
+            if (Number.isFinite(matrix.m41)) {
+              drag.basePx = matrix.m41;
+            }
+          } catch {
+            drag.basePx = -drag.startIndex * drag.pageWidth;
+          }
+
+          this.pagerEl.classList.add('is-dragging');
+          this.dockIndicatorEl?.classList.add('is-scrubbing');
+          try {
+            this.appMainEl.setPointerCapture(e.pointerId);
+          } catch {
+            // Pointer capture may not be supported on synthetic events
+          }
+        } else {
+          return;
+        }
+      }
+
+      const rawDx = e.clientX - drag.lockStartX;
+      const dirDx = rawDx !== 0 ? rawDx : dx;
+      const neighborIdx = dirDx < 0 ? drag.startIndex + 1 : dirDx > 0 ? drag.startIndex - 1 : -1;
+      if (neighborIdx >= 0 && neighborIdx <= maxIdx && drag.preparedNeighbor !== neighborIdx) {
+        drag.preparedNeighbor = neighborIdx;
+        this.preparePanelForEntry(TAB_ORDER[neighborIdx]);
+      }
+
+      // Limit single swipe travel to 1 adjacent page, with rubber-band at outer edges
+      const pageMinPx = Math.max(-maxIdx * drag.pageWidth, -(drag.startIndex + 1) * drag.pageWidth);
+      const pageMaxPx = Math.min(0, -(drag.startIndex - 1) * drag.pageWidth);
+      const unclampedPx = drag.basePx + rawDx;
+
+      let targetPx;
+      if (unclampedPx > 0) {
+        const over = unclampedPx;
+        targetPx = (over * 0.24) / (1 + over / (drag.pageWidth * 0.9));
+      } else if (unclampedPx < -maxIdx * drag.pageWidth) {
+        const over = -maxIdx * drag.pageWidth - unclampedPx;
+        targetPx = -maxIdx * drag.pageWidth - (over * 0.24) / (1 + over / (drag.pageWidth * 0.9));
+      } else {
+        targetPx = clamp(unclampedPx, pageMinPx, pageMaxPx);
+      }
+
+      drag.appliedDx = targetPx + drag.startIndex * drag.pageWidth;
+      drag.rawDisplacement = targetPx - drag.basePx;
+      drag.currentPx = targetPx;
+
+      const now = performance.now();
+      const dt = now - drag.lastTime;
+      if (dt > 0) {
+        const instVel = (e.clientX - drag.lastX) / dt;
+        drag.velocityX = drag.velocityX * 0.4 + instVel * 0.6;
+      }
+      drag.lastX = e.clientX;
+      drag.lastTime = now;
+
+      this.pagerEl.style.transform = `translate3d(${targetPx.toFixed(2)}px, 0, 0)`;
+      const progressIdx = -targetPx / drag.pageWidth;
+      this.setDockIndicatorPosition(progressIdx, { immediate: true });
+    });
+
+    const endDrag = (e) => {
+      if (!drag.active || e.pointerId !== drag.pointerId) return;
+      const wasX = drag.axis === 'x';
+      drag.active = false;
+      drag.axis = null;
+      drag.pointerId = null;
+
+      if (!wasX) return;
+
+      this.pagerEl.classList.remove('is-dragging');
+      this.dockIndicatorEl?.classList.remove('is-scrubbing');
+      void this.pagerEl.offsetWidth;
+
+      this.pagerSwipeSuppressClick = true;
+      setTimeout(() => {
+        this.pagerSwipeSuppressClick = false;
+      }, 120);
+
+      let targetIdx = drag.startIndex;
+      if (e.type !== 'pointercancel') {
+        const staleMs = performance.now() - drag.lastTime;
+        const vel = staleMs > 120 ? 0 : drag.velocityX;
+        const wasMidFlight = Math.abs(drag.basePx + drag.startIndex * drag.pageWidth) > 4;
+        const rawDisp = drag.rawDisplacement || 0;
+        if (Math.abs(vel) > 0.35 && Math.abs(rawDisp) > 16) {
+          targetIdx = clamp(drag.startIndex + (vel < 0 ? 1 : -1), 0, maxIdx);
+        } else if (wasMidFlight) {
+          targetIdx = clamp(Math.round(-(drag.currentPx ?? drag.basePx) / drag.pageWidth), 0, maxIdx);
+        } else if (Math.abs(drag.appliedDx) > drag.pageWidth * 0.25) {
+          targetIdx = clamp(drag.startIndex + (drag.appliedDx < 0 ? 1 : -1), 0, maxIdx);
+        }
+      }
+
+      if (targetIdx !== drag.startIndex && navigator.vibrate) {
+        navigator.vibrate(6);
+      }
+
+      this.switchTab(TAB_ORDER[targetIdx], {
+        fromGesture: true,
+        skipPrepare: targetIdx === drag.preparedNeighbor || targetIdx === drag.startIndex,
+      });
+    };
+
+    this.appMainEl.addEventListener('pointerup', endDrag);
+    this.appMainEl.addEventListener('pointercancel', endDrag);
+  }
+
   switchTab(tabName, options = {}) {
-    if (!this.panels[tabName]) return;
+    const nextIndex = TAB_ORDER.indexOf(tabName);
+    if (nextIndex === -1 || !this.panels[tabName]) return;
+
+    const isSameTab = tabName === this.activeTab;
+
+    // Re-tapping the already-active tab gently returns to top (or current month in Calendar)
+    if (isSameTab && !options.fromGesture && !options.instant && !options.jumpToday) {
+      if (tabName === 'calendar') {
+        if (this.calendar.subView !== 'month') {
+          this.calendar.subView = 'month';
+          this.calendar.render({ preserveScroll: false });
+          this.calendar.positionOnEnter();
+        } else {
+          this.calendar.scrollToToday(true);
+        }
+      } else {
+        const panel = this.panels[tabName];
+        const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        panel.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+      }
+      return;
+    }
+
+    if (!options.skipPrepare) {
+      this.preparePanelForEntry(tabName, options);
+    }
+
     this.activeTab = tabName;
+    this.activeTabIndex = nextIndex;
+    this.syncTabAccessibility(tabName);
 
-    document.querySelectorAll('#tabDock [data-tab]').forEach((btn) => {
-      btn.setAttribute('aria-selected', String(btn.dataset.tab === tabName));
-    });
+    if (this.pagerEl) {
+      if (options.instant) {
+        this.pagerEl.classList.add('is-instant');
+        this.pagerEl.style.transform = `translate3d(${-nextIndex * 100}%, 0, 0)`;
+        void this.pagerEl.offsetWidth;
+        this.pagerEl.classList.remove('is-instant');
+      } else {
+        this.pagerEl.classList.remove('is-dragging', 'is-instant');
+        this.pagerEl.style.transform = `translate3d(${-nextIndex * 100}%, 0, 0)`;
+      }
+    }
 
-    Object.entries(this.panels).forEach(([key, panel]) => {
-      const active = key === tabName;
-      panel.classList.toggle('is-active', active);
-      panel.hidden = !active;
-    });
-
-    // Render + position synchronously in the same task as the panel swap, so
-    // the first painted frame is already in place (zero visible scroll travel).
-    if (tabName === 'calendar') {
-      if (options.jumpToday) this.calendar.subView = 'month';
-      this.calendar.render({ preserveScroll: false });
-      this.calendar.positionOnEnter();
-    } else if (tabName === 'today') {
-      this.renderToday();
-      scrollWindowInstant(0);
-    } else if (tabName === 'insights') {
-      this.renderInsights();
-      scrollWindowInstant(0);
-    } else if (tabName === 'profile') {
-      this.renderProfile();
-      scrollWindowInstant(0);
+    if (!options.skipIndicatorMove && this.dockIndicatorEl) {
+      if (options.instant) {
+        this.dockIndicatorEl.classList.add('is-instant');
+        this.setDockIndicatorPosition(nextIndex, { immediate: false });
+        void this.dockIndicatorEl.offsetWidth;
+        this.dockIndicatorEl.classList.remove('is-instant');
+      } else {
+        this.dockIndicatorEl.classList.remove('is-scrubbing', 'is-instant');
+        this.setDockIndicatorPosition(nextIndex, { immediate: false });
+      }
     }
   }
 
@@ -277,6 +776,7 @@ class CyloApp {
     this.appShellEl.hidden = !isAuthenticated;
 
     if (!isAuthenticated) {
+      this.hasInitialLayout = false;
       this.syncAuthFormDefaults();
       return;
     }
@@ -289,10 +789,33 @@ class CyloApp {
     );
     document.body.dataset.phase = insight.ambientPhase || 'follicular';
 
+    if (!this.hasInitialLayout) {
+      this.hasInitialLayout = true;
+      this.renderToday();
+      this.calendar.render({ preserveScroll: false });
+      this.calendar.positionOnEnter();
+      this.renderInsights();
+      this.renderProfile();
+      TAB_ORDER.forEach((key) => {
+        this.renderedPanels[key] = true;
+        this.dirtyPanels[key] = false;
+      });
+      this.switchTab(this.activeTab, { instant: true, skipPrepare: true });
+      return;
+    }
+
+    // Re-render active panel immediately; mark off-screen panels dirty to refresh right before entry
+    TAB_ORDER.forEach((key) => {
+      if (key !== this.activeTab) this.dirtyPanels[key] = true;
+    });
+
     if (this.activeTab === 'today') this.renderToday();
     else if (this.activeTab === 'calendar') this.calendar.render();
     else if (this.activeTab === 'insights') this.renderInsights();
     else if (this.activeTab === 'profile') this.renderProfile();
+
+    this.renderedPanels[this.activeTab] = true;
+    this.dirtyPanels[this.activeTab] = false;
   }
 
   /* --------------------------------------------------------------------------
@@ -338,7 +861,8 @@ class CyloApp {
         document.getElementById('loginPassword').value = '';
         this.selectedDate = getTodayISO();
         this.weekOffset = 0;
-        this.switchTab('today');
+        this.switchTab('today', { instant: true });
+        scrollPanelInstant(this.panels.today, 0);
         this.showToast('Sesión iniciada en tu espacio compartido', 'sync');
       } catch (err) {
         errBox.textContent = err.message || 'No se pudo iniciar sesión.';
@@ -353,7 +877,8 @@ class CyloApp {
       const { seedLoaded } = await store.enterDemoMode();
       this.selectedDate = getTodayISO();
       this.weekOffset = 0;
-      this.switchTab('today');
+      this.switchTab('today', { instant: true });
+      scrollPanelInstant(this.panels.today, 0);
       this.showToast(
         seedLoaded
           ? 'Modo local activo • Historial cargado'
